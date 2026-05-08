@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+pydantic
+requests
+pandas<2.1
+numpy<2
+
+# DB layer (rc-fastapi-sqldb skill)
+# pymssql is pure-Python (binaries shipped in the wheel) — no msodbcsql18 /
+# unixODBC required on the BYOF image.
+sqlalchemy==2.0.36
+python-dotenv==1.0.0
+pymssql>=2.2.11

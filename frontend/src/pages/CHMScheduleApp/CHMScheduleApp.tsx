@@ -1,0 +1,3043 @@
+import React, { useState, useEffect, useMemo, Suspense, useDeferredValue, useCallback, useRef } from 'react';
+import { Box, Typography, Button, keyframes } from '@mui/material';
+import { DragDropContext, DragStart, DropResult, DragUpdate } from '@hello-pangea/dnd';
+import usePredictionResults, { QUERY_KEY_PREDICTION_RESULTS } from '../../hooks/usePredictionResults';
+import useUnscheduledMos from '../../hooks/useUnscheduledMos';
+import useMachineRemainingCapacity from '../../hooks/useMachineRemainingCapacity';
+import useSaveSchedule from '../../hooks/useSaveSchedule';
+import useFinalizeSchedule from '../../hooks/useFinalizeSchedule';
+import useResetSchedule from '../../hooks/useResetSchedule';
+import useAutoSchedule from '../../hooks/useAutoSchedule';
+import { AutoScheduleMode } from '../../hooks/useAutoSchedule';
+import useExportUnscheduledMos from '../../hooks/useExportUnscheduledMos';
+import useAbandonMos from '../../hooks/useAbandonMos';
+import { useQueryClient } from '@tanstack/react-query';
+import Spinner from '../../components/widgets/Spinner';
+import { useToast } from '../../store/ToastContext';
+import {
+	Machine,
+	ScheduledMO,
+	QueueMO,
+	QueueFilter,
+	Changeovers,
+	SchedulePageLocation,
+	ScheduleFacilityCode,
+} from './types';
+import { initialFacilityCodesForPage } from '../../utils/scheduleLocation';
+import {
+	transformPredictionData,
+	transformUnscheduledMos,
+	getSKUColor,
+	getEventTypeColorAndLabel,
+	calculateChangeoverStats,
+	getMachineSeries,
+	isDowntimeOrChangeover,
+} from './utils';
+import Header from './components/Header';
+import Toolbar from './components/Toolbar';
+import QueuePanel from './components/QueuePanel';
+import Footer from './components/Footer';
+import GanttChart from './components/GanttChart';
+import ScheduleTableWrapper from './components/ScheduleTableWrapper';
+import FrozenPeriodDialog from './components/FrozenPeriodDialog';
+import ChangeoverModal from './components/ChangeoverModal';
+import UnsavedChangesDialog from './components/UnsavedChangesDialog';
+import MODetailsPanel from './components/MODetailsPanel';
+import FilterModal from './components/FilterModal';
+import MoveToUnscheduledDialog from './components/MoveToUnscheduledDialog';
+import AbandonMOsDialog from './components/AbandonMOsDialog';
+
+// Keyframes for animations
+const pulseAnimation = keyframes`
+  0% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(220, 38, 38, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
+  }
+`;
+
+// Type for parsed CSV row
+type CSVRow = Record<string, string>;
+
+// Helper function to extract just the config part (e.g., "NFLD_M02" -> "M02")
+const extractConfigPart = (config: string | undefined | null): string => {
+	if (!config) return '';
+	if (config.includes('_')) {
+		return config.split('_').pop() || config;
+	}
+	return config;
+};
+
+const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ location }) => {
+	const [shuffleMode, setShuffleMode] = useState(false);
+	const queryClient = useQueryClient();
+
+	const { data: predictionData, isPending, error, refetch } = usePredictionResults(shuffleMode);
+	const { data: unscheduledMosData, isPending: isUnscheduledMosPending } = useUnscheduledMos();
+	const {
+		data: machineRemainingCapacityData,
+		isError: isMachineCapacityError,
+		isPending: isMachineCapacityPending,
+	} = useMachineRemainingCapacity();
+	const saveScheduleMutation = useSaveSchedule();
+	const finalizeScheduleMutation = useFinalizeSchedule();
+	const { showToast } = useToast();
+	const resetScheduleMutation = useResetSchedule();
+	const autoScheduleMutation = useAutoSchedule();
+	const exportUnscheduledMosMutation = useExportUnscheduledMos();
+	const abandonMosMutation = useAbandonMos();
+
+	// Transform unscheduled MOs data when it's available
+	const unscheduledMOs = useMemo(() => {
+		if (!unscheduledMosData) {
+			return [];
+		}
+
+		// Ensure it's an array
+		const dataArray = Array.isArray(unscheduledMosData) ? unscheduledMosData : [unscheduledMosData];
+
+		// Transform to QueueMO format
+		return transformUnscheduledMos(dataArray);
+	}, [unscheduledMosData]);
+
+	const [scheduledMOs, setScheduledMOs] = useState<ScheduledMO[]>([]);
+	const [queueMOs, setQueueMOs] = useState<QueueMO[]>([]);
+	// Store machines in state so we can update them when adding new month
+	const [machines, setMachines] = useState<Machine[]>([]);
+	const [selectedMachines, setSelectedMachines] = useState<string[]>([]);
+	const [selectedLocations, setSelectedLocations] = useState<ScheduleFacilityCode[]>(() =>
+		initialFacilityCodesForPage(location),
+	);
+	const [queueSearch, setQueueSearch] = useState('');
+	const [queueFilter, setQueueFilter] = useState<QueueFilter>({
+		priority: 'all',
+		set: 'all',
+		machineSeries: 'all',
+		machineConfig: 'all',
+		style: 'all',
+		color: 'all',
+		size: 'all',
+		remainingCapacityMin: 0,
+	});
+	// Separate filter state for scheduled MOs - keep original filter independent from unscheduled MOs
+	const [scheduledSearch, setScheduledSearch] = useState('');
+	const [scheduledFilter, setScheduledFilter] = useState<QueueFilter>({
+		priority: 'all',
+		set: 'all',
+		machineSeries: 'all',
+		machineConfig: 'all',
+		style: 'all',
+		color: 'all',
+		size: 'all',
+		remainingCapacityMin: 0,
+	});
+	const [machineCapacitySortOrder, setMachineCapacitySortOrder] = useState<'original' | 'asc' | 'desc'>('original');
+	const [autoScheduleModeInFlight, setAutoScheduleModeInFlight] = useState<AutoScheduleMode | null>(null);
+
+	// Defer non-critical filter updates for better performance
+	// This allows React to prioritize urgent updates over filter computations
+	const deferredQueueSearch = useDeferredValue(queueSearch);
+	const deferredQueueFilter = useDeferredValue(queueFilter);
+	const deferredScheduledSearch = useDeferredValue(scheduledSearch);
+	const deferredScheduledFilter = useDeferredValue(scheduledFilter);
+	const [scheduledFilterModalOpen, setScheduledFilterModalOpen] = useState<boolean>(false);
+	const [scheduledFilterAnchorEl, setScheduledFilterAnchorEl] = useState<HTMLElement | null>(null);
+	const [filtersInitialized, setFiltersInitialized] = useState(false);
+	const [selectedMO, setSelectedMO] = useState<ScheduledMO | null>(null);
+	const [selectedMOs, setSelectedMOs] = useState<Set<string>>(new Set()); // Multi-select state
+	const [lastSelectedScheduledMOId, setLastSelectedScheduledMOId] = useState<string | null>(null);
+	const [selectedQueueMOs, setSelectedQueueMOs] = useState<Set<string>>(new Set()); // Multi-select state for unscheduled MOs
+	const [lastSelectedQueueMOId, setLastSelectedQueueMOId] = useState<string | null>(null);
+	const [viewMode, setViewMode] = useState('month');
+	const [zoomLevel, setZoomLevel] = useState<number>(0); // Default zoom: 0 (represents 1.0x = current width)
+	const [isZoomDragging, setIsZoomDragging] = useState<boolean>(false);
+	const zoomThrottleRef = useRef<NodeJS.Timeout | null>(null);
+	const hasShownCapacityErrorRef = useRef(false);
+	const [baseDate, setBaseDate] = useState<Date>(() => {
+		return new Date();
+	});
+
+	// Throttled zoom handler to prevent excessive re-renders
+	const handleZoomChange = useCallback((newZoom: number) => {
+		// Cancel previous throttle
+		if (zoomThrottleRef.current) {
+			clearTimeout(zoomThrottleRef.current);
+		}
+		// Throttle updates to every 100ms for smooth performance
+		zoomThrottleRef.current = setTimeout(() => {
+			setZoomLevel(newZoom);
+		}, 100);
+	}, []);
+
+	// Handle zoom drag start/end
+	const handleZoomDragStart = useCallback(() => {
+		setIsZoomDragging(true);
+	}, []);
+
+	const handleZoomDragEnd = useCallback(() => {
+		setIsZoomDragging(false);
+	}, []);
+
+	// Cleanup throttle on unmount
+	useEffect(() => {
+		return () => {
+			if (zoomThrottleRef.current) {
+				clearTimeout(zoomThrottleRef.current);
+			}
+		};
+	}, []);
+	const [showQueue, setShowQueue] = useState(true);
+	const [showChangeoverDetails, setShowChangeoverDetails] = useState(false);
+	const [printedDialogOpen, setPrintedDialogOpen] = useState(false);
+	const [unsavedChangesDialogOpen, setUnsavedChangesDialogOpen] = useState(false);
+	const [moveToUnscheduledDialogOpen, setMoveToUnscheduledDialogOpen] = useState(false);
+	const [abandonMOsDialogOpen, setAbandonMOsDialogOpen] = useState(false);
+	const [moToMove, setMoToMove] = useState<ScheduledMO | null>(null);
+	const [highlightedQueueMOIds, setHighlightedQueueMOIds] = useState<Set<string>>(new Set());
+	const [pendingDragOperation, setPendingDragOperation] = useState<{
+		draggedMO: ScheduledMO;
+		source: { droppableId: string; index: number };
+	} | null>(null);
+	const [printedDragOverride, setPrintedDragOverride] = useState(false);
+	const [overriddenPrintedMOs, setOverriddenPrintedMOs] = useState<Set<string>>(new Set());
+
+	const [draggedMO, setDraggedMO] = useState<ScheduledMO | null>(null);
+	const [originalMOs, setOriginalMOs] = useState<ScheduledMO[]>([]);
+	const [draggedItem, setDraggedItem] = useState<{ machineId: string; index: number } | null>(null);
+	const [dragDestination, setDragDestination] = useState<{ droppableId: string; index: number } | null>(null);
+	const [draggedQueueMO, setDraggedQueueMO] = useState<QueueMO | null>(null);
+	const [queueDragPosition, setQueueDragPosition] = useState<{ machineId: string; dropDate: Date } | null>(null);
+
+	// Function to calculate optimal filter defaults that maximize visible scheduled MOs
+	// Skip this expensive calculation if filters are already initialized
+	const calculateOptimalFilters = useMemo(() => {
+		// Early return if not needed
+		if (scheduledMOs.length === 0 || machines.length === 0 || filtersInitialized) {
+			return null;
+		}
+
+		// Skip if there are too many MOs (performance optimization)
+		if (scheduledMOs.length > 10000) {
+			return null;
+		}
+
+		const currentSelectedMachines =
+			selectedMachines.length > 0
+				? selectedMachines
+				: machines.slice(0, Math.min(4, machines.length)).map((m) => m.id);
+
+		// Create machine lookup for this calculation
+		const machineLookup = new Map<string, Machine>();
+		machines.forEach((m) => machineLookup.set(m.id, m));
+
+		// Helper function to count visible MOs with given filter
+		const countVisibleMOs = (filter: QueueFilter) => {
+			return scheduledMOs.filter((mo) => {
+				if (!currentSelectedMachines.includes(mo.machineId)) return false;
+
+				const machine = machineLookup.get(mo.machineId);
+				const moLocation = machine?.facility;
+				const moMachineConfig = machine?.config;
+
+				const matchesLocation =
+					selectedLocations.length === 0 || selectedLocations.some((code) => code === (moLocation ?? ''));
+				const moSet = machine?.set || '';
+				const matchesSet =
+					filter.set === 'all' ||
+					(Array.isArray(filter.set) ? filter.set.includes(moSet) : moSet === filter.set);
+				const matchesMachineConfig =
+					filter.machineConfig === 'all' ||
+					(Array.isArray(filter.machineConfig)
+						? filter.machineConfig.includes(moMachineConfig || '')
+						: moMachineConfig === filter.machineConfig);
+				const matchesStyle =
+					filter.style === 'all' ||
+					(Array.isArray(filter.style) ? filter.style.includes(mo.style) : mo.style === filter.style);
+				const matchesColor =
+					filter.color === 'all' ||
+					(Array.isArray(filter.color) ? filter.color.includes(mo.color) : mo.color === filter.color);
+				const matchesSize =
+					filter.size === 'all' ||
+					(Array.isArray(filter.size) ? filter.size.includes(mo.size) : mo.size === filter.size);
+				const matchesPriority =
+					filter.priority === 'all' ||
+					(Array.isArray(filter.priority)
+						? filter.priority.includes(String(mo.priority))
+						: mo.priority === parseInt(filter.priority));
+
+				return (
+					matchesLocation &&
+					matchesSet &&
+					matchesMachineConfig &&
+					matchesStyle &&
+					matchesColor &&
+					matchesSize &&
+					matchesPriority
+				);
+			}).length;
+		};
+
+		// Get all unique values for each filter from scheduled MOs
+		const scheduledLocations = Array.from(
+			new Set(
+				scheduledMOs
+					.map((mo) => {
+						const machine = machineLookup.get(mo.machineId);
+						return machine?.facility;
+					})
+					.filter((loc): loc is string => Boolean(loc)),
+			),
+		);
+		const scheduledMachineConfigs = Array.from(
+			new Set(
+				scheduledMOs
+					.map((mo) => {
+						const machine = machineLookup.get(mo.machineId);
+						return machine?.config;
+					})
+					.filter((config): config is string => Boolean(config)),
+			),
+		);
+		const scheduledStyles = Array.from(
+			new Set(scheduledMOs.map((mo) => mo.style).filter((style): style is string => Boolean(style))),
+		);
+		const scheduledColors = Array.from(
+			new Set(scheduledMOs.map((mo) => mo.color).filter((color): color is string => Boolean(color))),
+		);
+		const scheduledSizes = Array.from(
+			new Set(scheduledMOs.map((mo) => mo.size).filter((size): size is string => Boolean(size))),
+		);
+		const scheduledPriorities = Array.from(new Set(scheduledMOs.map((mo) => mo.priority))).sort();
+
+		// Start with 'all' for all filters
+		let optimalFilter: QueueFilter = {
+			priority: 'all',
+			set: 'all',
+			machineSeries: 'all',
+			machineConfig: 'all',
+			style: 'all',
+			color: 'all',
+			size: 'all',
+			remainingCapacityMin: 0,
+		};
+
+		// Find the best value for each filter category individually
+		// Location
+		let maxCount = countVisibleMOs(optimalFilter);
+		for (const location of scheduledLocations) {
+			const testFilter = { ...optimalFilter, location };
+			const count = countVisibleMOs(testFilter);
+			if (count > maxCount) {
+				maxCount = count;
+				optimalFilter = testFilter;
+			}
+		}
+
+		// Machine Config
+		for (const config of scheduledMachineConfigs) {
+			const testFilter = { ...optimalFilter, machineConfig: config };
+			const count = countVisibleMOs(testFilter);
+			if (count > maxCount) {
+				maxCount = count;
+				optimalFilter = testFilter;
+			}
+		}
+
+		// Style
+		for (const style of scheduledStyles) {
+			const testFilter = { ...optimalFilter, style };
+			const count = countVisibleMOs(testFilter);
+			if (count > maxCount) {
+				maxCount = count;
+				optimalFilter = testFilter;
+			}
+		}
+
+		// Color
+		for (const color of scheduledColors) {
+			const testFilter = { ...optimalFilter, color };
+			const count = countVisibleMOs(testFilter);
+			if (count > maxCount) {
+				maxCount = count;
+				optimalFilter = testFilter;
+			}
+		}
+
+		// Size
+		for (const size of scheduledSizes) {
+			const testFilter = { ...optimalFilter, size };
+			const count = countVisibleMOs(testFilter);
+			if (count > maxCount) {
+				maxCount = count;
+				optimalFilter = testFilter;
+			}
+		}
+
+		// Priority
+		for (const priority of scheduledPriorities) {
+			const testFilter = { ...optimalFilter, priority: String(priority) };
+			const count = countVisibleMOs(testFilter);
+			if (count > maxCount) {
+				maxCount = count;
+				optimalFilter = testFilter;
+			}
+		}
+
+		return optimalFilter;
+	}, [scheduledMOs, machines, selectedMachines, selectedLocations, filtersInitialized]);
+
+	const update = (data?: CSVRow[]) => {
+		if (!data) {
+			return;
+		}
+
+		// Ensure it's an array (should already be an array from the hook)
+		const dataArray = Array.isArray(data) ? data : [data];
+
+		const transformed = transformPredictionData(dataArray);
+
+		const transformedData = { ...transformed, queueMOs: [] };
+
+		// Filter out downtime and changeover when loading intermediate schedule
+		const filteredMOs = shuffleMode
+			? transformedData.scheduledMOs.filter((mo) => !isDowntimeOrChangeover(mo.event_type))
+			: transformedData.scheduledMOs;
+
+		setScheduledMOs(filteredMOs);
+		setMachines(transformedData.machines);
+
+		const today = new Date();
+		setBaseDate(new Date(today.getFullYear(), today.getMonth(), 1));
+	};
+
+	useEffect(() => {
+		update(predictionData);
+	}, [predictionData]);
+
+	// Update queueMOs when unscheduled MOs data changes
+	useEffect(() => {
+		if (unscheduledMOs.length > 0) {
+			setQueueMOs(unscheduledMOs);
+		}
+	}, [unscheduledMOs]);
+
+	// Set optimal filter defaults when data is ready
+	useEffect(() => {
+		if (calculateOptimalFilters && !filtersInitialized && scheduledMOs.length > 0 && machines.length > 0) {
+			setQueueFilter(calculateOptimalFilters);
+			setFiltersInitialized(true);
+		}
+	}, [calculateOptimalFilters, filtersInitialized, scheduledMOs.length, machines.length]);
+
+	// Memoize changeover statistics calculation
+	// Calculate changeovers from filtered visible MOs
+
+	// Create machine lookup map for O(1) access instead of O(n) find
+	const machineMap = useMemo(() => {
+		const map = new Map<string, Machine>();
+		machines.forEach((machine) => {
+			map.set(machine.id, machine);
+		});
+		return map;
+	}, [machines]);
+
+	const machineRemainingCapacityMap = useMemo(() => {
+		const map = new Map<string, number>();
+		if (!machineRemainingCapacityData || machineRemainingCapacityData.length === 0) {
+			return map;
+		}
+
+		machineRemainingCapacityData.forEach((row) => {
+			const machineId = (row.machine_id || row.machineId || '').trim();
+			const rawCapacity = (row.remaining_days ?? '0').trim();
+			if (!machineId) return;
+
+			const numericCapacity = Number(rawCapacity.replace('%', ''));
+			if (!Number.isFinite(numericCapacity)) return;
+			map.set(machineId, Math.max(0, Math.min(100, Math.round(numericCapacity))));
+		});
+
+		return map;
+	}, [machineRemainingCapacityData]);
+
+	useEffect(() => {
+		if (isMachineCapacityError && !hasShownCapacityErrorRef.current) {
+			showToast('Unable to fetch capacity percent', 'error');
+			hasShownCapacityErrorRef.current = true;
+		}
+		if (!isMachineCapacityError) {
+			hasShownCapacityErrorRef.current = false;
+		}
+	}, [isMachineCapacityError, showToast]);
+
+	const scheduledFilterCriteria = useMemo(() => {
+		const machineSeriesFilter = deferredScheduledFilter.machineSeries;
+		const setFilter = deferredScheduledFilter.set;
+		const machineConfigFilter = deferredScheduledFilter.machineConfig;
+		const styleFilter = deferredScheduledFilter.style;
+		const colorFilter = deferredScheduledFilter.color;
+		const sizeFilter = deferredScheduledFilter.size;
+		const priorityFilter = deferredScheduledFilter.priority;
+
+		return {
+			searchTerm: deferredScheduledSearch.toLowerCase(),
+			hasSearch: deferredScheduledSearch.length > 0,
+			machineSeriesFilter,
+			setFilter,
+			machineConfigFilter,
+			styleFilter,
+			colorFilter,
+			sizeFilter,
+			priorityFilter,
+			machineSeriesSet: Array.isArray(machineSeriesFilter) ? new Set(machineSeriesFilter) : null,
+			setSet: Array.isArray(setFilter) ? new Set(setFilter) : null,
+			machineConfigSet: Array.isArray(machineConfigFilter) ? new Set(machineConfigFilter) : null,
+			styleSet: Array.isArray(styleFilter) ? new Set(styleFilter) : null,
+			colorSet: Array.isArray(colorFilter) ? new Set(colorFilter) : null,
+			sizeSet: Array.isArray(sizeFilter) ? new Set(sizeFilter) : null,
+			prioritySet: Array.isArray(priorityFilter) ? new Set(priorityFilter) : null,
+			priorityExact:
+				typeof priorityFilter === 'string' && priorityFilter !== 'all'
+					? Number.parseInt(priorityFilter, 10)
+					: null,
+		};
+	}, [deferredScheduledSearch, deferredScheduledFilter]);
+
+	const checkMOMatchesFilter = useCallback(
+		(mo: ScheduledMO): boolean => {
+			const machine = machineMap.get(mo.machineId);
+			if (!machine) return false;
+
+			const {
+				searchTerm,
+				hasSearch,
+				machineSeriesFilter,
+				setFilter,
+				machineConfigFilter,
+				styleFilter,
+				colorFilter,
+				sizeFilter,
+				priorityFilter,
+				machineSeriesSet,
+				setSet,
+				machineConfigSet,
+				styleSet,
+				colorSet,
+				sizeSet,
+				prioritySet,
+				priorityExact,
+			} = scheduledFilterCriteria;
+
+			// Search filter - search across Machine ID, MO ID, SKU, Style, and Color
+			if (hasSearch) {
+				const moIdLower = mo.id?.toLowerCase() || '';
+				const moSkuLower = mo.sku?.toLowerCase() || '';
+				const moStyleLower = mo.style?.toLowerCase() || '';
+				const moColorLower = mo.color?.toLowerCase() || '';
+				const machineIdLower = mo.machineId?.toLowerCase() || '';
+
+				if (
+					!moIdLower.includes(searchTerm) &&
+					!moSkuLower.includes(searchTerm) &&
+					!moStyleLower.includes(searchTerm) &&
+					!moColorLower.includes(searchTerm) &&
+					!machineIdLower.includes(searchTerm)
+				) {
+					return false;
+				}
+			}
+
+			// Machine Series filter
+			const moMachineSeries = getMachineSeries(machine.id);
+			if (machineSeriesFilter !== 'all') {
+				if (
+					machineSeriesSet ? !machineSeriesSet.has(moMachineSeries) : moMachineSeries !== machineSeriesFilter
+				) {
+					return false;
+				}
+			}
+
+			// Set filter
+			const moSet = machine.set || '';
+			if (setFilter !== 'all') {
+				if (setSet ? !setSet.has(moSet) : moSet !== setFilter) {
+					return false;
+				}
+			}
+
+			// Machine config filter - normalize machine config for comparison
+			const moMachineConfig = extractConfigPart(machine.config);
+			if (machineConfigFilter !== 'all') {
+				if (
+					machineConfigSet ? !machineConfigSet.has(moMachineConfig) : moMachineConfig !== machineConfigFilter
+				) {
+					return false;
+				}
+			}
+
+			// Style filter
+			if (styleFilter !== 'all') {
+				if (styleSet ? !styleSet.has(mo.style) : mo.style !== styleFilter) {
+					return false;
+				}
+			}
+
+			// Color filter
+			if (colorFilter !== 'all') {
+				if (colorSet ? !colorSet.has(mo.color) : mo.color !== colorFilter) {
+					return false;
+				}
+			}
+
+			// Size filter
+			if (sizeFilter !== 'all') {
+				if (sizeSet ? !sizeSet.has(mo.size) : mo.size !== sizeFilter) {
+					return false;
+				}
+			}
+
+			// Priority filter
+			if (priorityFilter !== 'all') {
+				const moPriorityStr = String(mo.priority);
+				if (
+					prioritySet
+						? !prioritySet.has(moPriorityStr)
+						: priorityExact !== null && mo.priority !== priorityExact
+				) {
+					return false;
+				}
+			}
+
+			return true;
+		},
+		[machineMap, scheduledFilterCriteria],
+	);
+
+	const visibleMOs = useMemo(() => {
+		const minRemainingCapacity = deferredScheduledFilter.remainingCapacityMin ?? 0;
+		const selectedMachineSet = selectedMachines.length > 0 ? new Set(selectedMachines) : null;
+		const selectedLocationSet = selectedLocations.length > 0 ? new Set(selectedLocations) : null;
+
+		return scheduledMOs
+			.filter((mo) => {
+				const machine = machineMap.get(mo.machineId);
+				if (!machine) return false;
+
+				if (selectedMachineSet && !selectedMachineSet.has(mo.machineId)) {
+					return false;
+				}
+
+				const moLocation = machine.facility;
+				if (selectedLocationSet && !selectedLocationSet.has((moLocation ?? '') as ScheduleFacilityCode)) {
+					return false;
+				}
+
+				const machineRemainingCapacity = machineRemainingCapacityMap.get(mo.machineId) ?? 0;
+				if (machineRemainingCapacity < minRemainingCapacity) {
+					return false;
+				}
+
+				return true;
+			})
+			.map((mo) => ({
+				mo,
+				matchesFilter: checkMOMatchesFilter(mo),
+			}));
+	}, [
+		scheduledMOs,
+		selectedMachines,
+		selectedLocations,
+		machineMap,
+		machineRemainingCapacityMap,
+		deferredScheduledFilter.remainingCapacityMin,
+		checkMOMatchesFilter,
+	]);
+
+	// Check if scheduled filters are active
+	const hasActiveScheduledFilters = useMemo(() => {
+		if (scheduledSearch && scheduledSearch.trim().length > 0) return true;
+		if (selectedMachines.length > 0) return true;
+		return (
+			scheduledFilter.priority !== 'all' ||
+			scheduledFilter.set !== 'all' ||
+			scheduledFilter.machineSeries !== 'all' ||
+			scheduledFilter.machineConfig !== 'all' ||
+			scheduledFilter.style !== 'all' ||
+			scheduledFilter.color !== 'all' ||
+			scheduledFilter.size !== 'all' ||
+			scheduledFilter.remainingCapacityMin > 0
+		);
+	}, [scheduledSearch, scheduledFilter, selectedMachines]);
+
+	// Memoize visible machines - include remaining capacity sorting behavior
+	const visibleMachines = useMemo(() => {
+		// Only keep machines that have at least one MO matching current scheduled filters.
+		const visibleMachineIds = new Set(
+			visibleMOs.filter((item) => item.matchesFilter !== false).map((item) => item.mo.machineId),
+		);
+
+		const filteredMachines = machines.filter((m) => visibleMachineIds.has(m.id));
+
+		if (machineCapacitySortOrder === 'asc' || machineCapacitySortOrder === 'desc') {
+			return filteredMachines.sort((a, b) => {
+				const capacityA = machineRemainingCapacityMap.get(a.id) ?? -1;
+				const capacityB = machineRemainingCapacityMap.get(b.id) ?? -1;
+				if (capacityA === capacityB) {
+					return a.id.localeCompare(b.id);
+				}
+				return machineCapacitySortOrder === 'asc' ? capacityA - capacityB : capacityB - capacityA;
+			});
+		}
+
+		return filteredMachines.sort((a, b) => a.id.localeCompare(b.id));
+	}, [machines, visibleMOs, machineRemainingCapacityMap, machineCapacitySortOrder]);
+
+	const scrollToMOId = useMemo(() => {
+		return visibleMOs.find((item) => item.matchesFilter !== false)?.mo.id ?? null;
+	}, [visibleMOs]);
+
+	const matchingVisibleMOsCount = useMemo(
+		() => visibleMOs.filter((item) => item.matchesFilter !== false).length,
+		[visibleMOs],
+	);
+
+	const scheduledQuantity = useMemo(
+		() =>
+			visibleMOs
+				.filter((item) => item.matchesFilter !== false)
+				.reduce((sum, item) => sum + (Number.isFinite(item.mo.quantity) ? item.mo.quantity : 0), 0),
+		[visibleMOs],
+	);
+
+	const scheduledScrollTrigger = useMemo(
+		() =>
+			[
+				deferredScheduledSearch,
+				JSON.stringify(deferredScheduledFilter),
+				selectedMachines.join(','),
+				selectedLocations.join(','),
+			].join('|'),
+		[deferredScheduledSearch, deferredScheduledFilter, selectedMachines, selectedLocations],
+	);
+
+	// Calculate changeovers from all scheduled MOs (not filtered)
+	const changeovers: Changeovers = useMemo(() => {
+		// Use all scheduledMOs for changeover calculations
+		if (scheduledMOs.length === 0 || machines.length === 0) {
+			return {
+				total: 0,
+				style: 0,
+				color: 0,
+				size: 0,
+				perDay: 0,
+				perMonth: 0,
+				byLocation: {},
+				byDay: {},
+				byStyle: {},
+			};
+		}
+
+		const stats = calculateChangeoverStats(scheduledMOs, machines);
+
+		// Count changeovers by type from all MOs
+		const changeoverMOs = scheduledMOs.filter((mo) => {
+			const eventType = mo.event_type?.toLowerCase();
+			return (
+				eventType === 'changeover_size' || eventType === 'changeover_color' || eventType === 'changeover_style'
+			);
+		});
+
+		const styleCount = changeoverMOs.filter((mo) => mo.event_type?.toLowerCase() === 'changeover_style').length;
+		const colorCount = changeoverMOs.filter((mo) => mo.event_type?.toLowerCase() === 'changeover_color').length;
+		const sizeCount = changeoverMOs.filter((mo) => mo.event_type?.toLowerCase() === 'changeover_size').length;
+
+		return {
+			total: changeoverMOs.length,
+			style: styleCount,
+			color: colorCount,
+			size: sizeCount,
+			perDay: stats.perDay,
+			perMonth: stats.perMonth,
+			byLocation: stats.byLocation,
+			byDay: stats.byDay,
+			byStyle: stats.byStyle,
+		};
+	}, [scheduledMOs, machines]);
+
+	// Calculate unique filter options from both queueMOs and scheduledMOs
+	// Optimized with Sets and single pass where possible
+	const filterOptions = useMemo(() => {
+		// Use Sets for O(1) lookups and automatic deduplication
+		const locationSet = new Set<string>();
+		const setSet = new Set<string>();
+		const machineSeriesSet = new Set<string>();
+		const machineConfigSet = new Set<string>();
+		const styleSet = new Set<string>();
+		const colorSet = new Set<string>();
+		const sizeSet = new Set<string>();
+		const prioritySet = new Set<number>();
+
+		// Process queueMOs
+		for (const mo of queueMOs) {
+			if (mo.location) locationSet.add(mo.location);
+			if (mo.machineConfig) {
+				// Extract just the config part to avoid duplicates like "NFLD_M02" and "M02"
+				const configPart = extractConfigPart(mo.machineConfig);
+				machineConfigSet.add(configPart);
+			}
+			if (mo.style) styleSet.add(mo.style);
+			if (mo.color) colorSet.add(mo.color);
+			if (mo.size) sizeSet.add(mo.size);
+			if (mo.priority !== undefined && mo.priority !== null) {
+				prioritySet.add(mo.priority);
+			}
+		}
+
+		// Process scheduledMOs and machines
+		for (const mo of scheduledMOs) {
+			const machine = machineMap.get(mo.machineId);
+			if (machine) {
+				if (machine.facility) locationSet.add(machine.facility);
+				if (machine.set) setSet.add(machine.set);
+				if (machine.config) {
+					// Extract just the config part to avoid duplicates
+					const configPart = extractConfigPart(machine.config);
+					machineConfigSet.add(configPart);
+				}
+				machineSeriesSet.add(getMachineSeries(machine.id));
+			}
+			if (mo.style) styleSet.add(mo.style);
+			if (mo.color) colorSet.add(mo.color);
+			if (mo.size) sizeSet.add(mo.size);
+			if (mo.priority !== undefined && mo.priority !== null) {
+				prioritySet.add(mo.priority);
+			}
+		}
+
+		// Also process all machines to get complete filter options
+		for (const machine of machines) {
+			if (machine.facility) locationSet.add(machine.facility);
+			if (machine.set) setSet.add(machine.set);
+			if (machine.config) {
+				// Extract just the config part to avoid duplicates
+				const configPart = extractConfigPart(machine.config);
+				machineConfigSet.add(configPart);
+			}
+			machineSeriesSet.add(getMachineSeries(machine.id));
+		}
+
+		// Convert to sorted arrays
+		return {
+			locations: Array.from(locationSet).sort(),
+			sets: Array.from(setSet).sort(),
+			machineSeries: Array.from(machineSeriesSet).sort(),
+			machineConfigs: Array.from(machineConfigSet).sort(),
+			styles: Array.from(styleSet).sort(),
+			colors: Array.from(colorSet).sort(),
+			sizes: Array.from(sizeSet).sort(),
+			priorities: Array.from(prioritySet)
+				.sort((a, b) => a - b)
+				.map((p) => String(p)), // Convert to strings for consistency with filter values
+		};
+	}, [queueMOs, scheduledMOs, machines, machineMap]);
+
+	const queueFilterCriteria = useMemo(() => {
+		const searchTerm = deferredQueueSearch.toLowerCase();
+		const hasSearch = deferredQueueSearch.length > 0;
+		const setFilter = deferredQueueFilter.set;
+		const priorityFilter = deferredQueueFilter.priority;
+		const machineSeriesFilter = deferredQueueFilter.machineSeries;
+		const machineConfigFilter = deferredQueueFilter.machineConfig;
+		const styleFilter = deferredQueueFilter.style;
+		const colorFilter = deferredQueueFilter.color;
+		const sizeFilter = deferredQueueFilter.size;
+
+		return {
+			searchTerm,
+			hasSearch,
+			setFilter,
+			priorityFilter,
+			machineSeriesFilter,
+			machineConfigFilter,
+			styleFilter,
+			colorFilter,
+			sizeFilter,
+			setSet: Array.isArray(setFilter) ? new Set(setFilter) : null,
+			prioritySet: Array.isArray(priorityFilter) ? new Set(priorityFilter) : null,
+			machineSeriesSet: Array.isArray(machineSeriesFilter) ? new Set(machineSeriesFilter) : null,
+			machineConfigSet: Array.isArray(machineConfigFilter) ? new Set(machineConfigFilter) : null,
+			styleSet: Array.isArray(styleFilter) ? new Set(styleFilter) : null,
+			colorSet: Array.isArray(colorFilter) ? new Set(colorFilter) : null,
+			sizeSet: Array.isArray(sizeFilter) ? new Set(sizeFilter) : null,
+			selectedMachineSet: selectedMachines.length > 0 ? new Set(selectedMachines) : null,
+			selectedLocationSet: selectedLocations.length > 0 ? new Set(selectedLocations) : null,
+			priorityExact:
+				typeof priorityFilter === 'string' && priorityFilter !== 'all'
+					? Number.parseInt(priorityFilter, 10)
+					: null,
+		};
+	}, [deferredQueueSearch, deferredQueueFilter, selectedMachines, selectedLocations]);
+
+	const queueMachineCompatibility = useMemo(() => {
+		const byConfig = new Map<
+			string,
+			{ sets: Set<string>; series: Set<string>; machineIds: string[]; machineIdsLower: string[] }
+		>();
+
+		for (const machine of machines) {
+			const configPart = extractConfigPart(machine.config);
+			if (!configPart) continue;
+
+			let entry = byConfig.get(configPart);
+			if (!entry) {
+				entry = { sets: new Set(), series: new Set(), machineIds: [], machineIdsLower: [] };
+				byConfig.set(configPart, entry);
+			}
+
+			if (machine.set) entry.sets.add(machine.set);
+			entry.series.add(getMachineSeries(machine.id));
+			entry.machineIds.push(machine.id);
+			entry.machineIdsLower.push(machine.id.toLowerCase());
+		}
+
+		return byConfig;
+	}, [machines]);
+
+	// Helper function to check if a queue MO matches the full unscheduled filter criteria
+	const checkQueueMOMatchesFilter = useCallback(
+		(mo: QueueMO): boolean => {
+			const {
+				searchTerm,
+				hasSearch,
+				setFilter,
+				priorityFilter,
+				machineSeriesFilter,
+				machineConfigFilter,
+				styleFilter,
+				colorFilter,
+				sizeFilter,
+				setSet,
+				prioritySet,
+				machineSeriesSet,
+				machineConfigSet,
+				styleSet,
+				colorSet,
+				sizeSet,
+				selectedMachineSet,
+				selectedLocationSet,
+				priorityExact,
+			} = queueFilterCriteria;
+			const moConfigPart = extractConfigPart(mo.machineConfig);
+			const compatibleMachines = moConfigPart ? queueMachineCompatibility.get(moConfigPart) : undefined;
+
+			// Global location toggle filter
+			if (selectedLocationSet) {
+				const moLocation = mo.location || '';
+				if (!selectedLocationSet.has(moLocation as ScheduleFacilityCode)) {
+					return false;
+				}
+			}
+
+			// Set filter (for unscheduled MOs inferred from compatible machine set values)
+			if (setFilter !== 'all') {
+				const hasSetMatch = setSet
+					? Array.from(compatibleMachines?.sets ?? []).some((machineSetValue) => setSet.has(machineSetValue))
+					: typeof setFilter === 'string' && Boolean(compatibleMachines?.sets.has(setFilter));
+				if (!hasSetMatch) {
+					return false;
+				}
+			}
+
+			// Machine selection filter: unscheduled MOs are matched by compatible machine config
+			if (selectedMachineSet) {
+				const hasMachineMatch = (compatibleMachines?.machineIds ?? []).some((machineId) =>
+					selectedMachineSet.has(machineId),
+				);
+				if (!hasMachineMatch) {
+					return false;
+				}
+			}
+
+			// Search filter - search across Machine ID, MO ID, SKU, Style, and Color
+			if (hasSearch) {
+				const moIdLower = mo.id?.toLowerCase() || '';
+				const moSkuLower = mo.sku?.toLowerCase() || '';
+				const moStyleLower = mo.style?.toLowerCase() || '';
+				const moColorLower = mo.color?.toLowerCase() || '';
+
+				// Search in machine IDs compatible with this MO config
+				const machineMatch = (compatibleMachines?.machineIdsLower ?? []).some((machineId) =>
+					machineId.includes(searchTerm),
+				);
+
+				if (
+					!moIdLower.includes(searchTerm) &&
+					!moSkuLower.includes(searchTerm) &&
+					!moStyleLower.includes(searchTerm) &&
+					!moColorLower.includes(searchTerm) &&
+					!machineMatch
+				) {
+					return false;
+				}
+			}
+
+			// Machine series filter
+			if (machineSeriesFilter !== 'all') {
+				const hasSeriesMatch = machineSeriesSet
+					? Array.from(compatibleMachines?.series ?? []).some((series) => machineSeriesSet.has(series))
+					: typeof machineSeriesFilter === 'string' &&
+						Boolean(compatibleMachines?.series.has(machineSeriesFilter));
+				if (!hasSeriesMatch) {
+					return false;
+				}
+			}
+
+			// Priority filter
+			if (priorityFilter !== 'all') {
+				const moPriorityStr = String(mo.priority);
+				if (
+					prioritySet
+						? !prioritySet.has(moPriorityStr)
+						: priorityExact !== null && mo.priority !== priorityExact
+				) {
+					return false;
+				}
+			}
+
+			// Machine config filter - normalize machine config for comparison
+			if (machineConfigFilter !== 'all') {
+				if (machineConfigSet ? !machineConfigSet.has(moConfigPart) : moConfigPart !== machineConfigFilter) {
+					return false;
+				}
+			}
+
+			// Style filter
+			if (styleFilter !== 'all') {
+				if (styleSet ? !styleSet.has(mo.style) : mo.style !== styleFilter) {
+					return false;
+				}
+			}
+
+			// Color filter
+			if (colorFilter !== 'all') {
+				if (colorSet ? !colorSet.has(mo.color) : mo.color !== colorFilter) {
+					return false;
+				}
+			}
+
+			// Size filter
+			if (sizeFilter !== 'all') {
+				if (sizeSet ? !sizeSet.has(mo.size) : mo.size !== sizeFilter) {
+					return false;
+				}
+			}
+
+			return true;
+		},
+		[queueFilterCriteria, queueMachineCompatibility],
+	);
+
+	// Memoize filtered queue - fully filter unscheduled MOs by all active criteria
+	const filteredQueue = useMemo(() => {
+		return queueMOs.filter((mo) => checkQueueMOMatchesFilter(mo));
+	}, [queueMOs, checkQueueMOMatchesFilter]);
+
+	const unscheduledQuantity = useMemo(
+		() =>
+			filteredQueue.reduce(
+				(sum, mo) => sum + (Number.isFinite(mo.quantity) ? mo.quantity : 0),
+				0,
+			),
+		[filteredQueue],
+	);
+
+	// Memoize date range calculation
+	const dateRangeData = useMemo(() => {
+		let startDate: Date;
+		let endDate: Date;
+		let numDays: number;
+		let dates: Date[] = [];
+		let hours: Date[] = []; // For hourly view
+
+		if (viewMode === 'day') {
+			// For day view, show all days of the current month
+			startDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+			endDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0);
+			numDays = endDate.getDate();
+			dates = Array.from({ length: numDays }, (_, i) => {
+				const date = new Date(baseDate.getFullYear(), baseDate.getMonth(), i + 1);
+				return date;
+			});
+		} else if (viewMode === 'hourly') {
+			// For hourly view, show all days of the month with hourly granularity
+			startDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+			endDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0);
+			numDays = endDate.getDate();
+			dates = Array.from({ length: numDays }, (_, i) => {
+				const date = new Date(baseDate.getFullYear(), baseDate.getMonth(), i + 1);
+				return date;
+			});
+			// Generate all hours for the month (24 hours per day)
+			hours = [];
+			for (let day = 0; day < numDays; day++) {
+				const dayDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), day + 1);
+				for (let hour = 0; hour < 24; hour++) {
+					const hourDate = new Date(dayDate);
+					hourDate.setHours(hour, 0, 0, 0);
+					hours.push(hourDate);
+				}
+			}
+		} else {
+			// For month view, show current month + 2 future months (3 months total)
+			startDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), 1);
+			// End date is the last day of the 3rd month (2 months into the future)
+			// Set to end of day to ensure current time is always included
+			const endMonth = new Date(baseDate.getFullYear(), baseDate.getMonth() + 3, 0);
+			endDate = new Date(endMonth);
+			endDate.setHours(23, 59, 59, 999);
+			// Calculate total days across all 3 months
+			const daysInMonth1 = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0).getDate();
+			const daysInMonth2 = new Date(baseDate.getFullYear(), baseDate.getMonth() + 2, 0).getDate();
+			const daysInMonth3 = new Date(baseDate.getFullYear(), baseDate.getMonth() + 3, 0).getDate();
+			numDays = daysInMonth1 + daysInMonth2 + daysInMonth3;
+
+			// Generate dates for all 3 months
+			dates = [];
+			for (let monthOffset = 0; monthOffset < 3; monthOffset++) {
+				const daysInMonth = new Date(
+					baseDate.getFullYear(),
+					baseDate.getMonth() + monthOffset + 1,
+					0,
+				).getDate();
+				for (let day = 1; day <= daysInMonth; day++) {
+					const date = new Date(baseDate.getFullYear(), baseDate.getMonth() + monthOffset, day);
+					dates.push(date);
+				}
+			}
+		}
+
+		return { startDate, endDate, numDays, dates, hours };
+	}, [viewMode, baseDate]);
+
+	const {
+		startDate: timelineStart,
+		endDate: timelineEnd,
+		numDays,
+		dates: dateRange,
+		hours: hourRange,
+	} = dateRangeData;
+	const dayColumnWidth = 200;
+
+	// Navigation helpers removed - user can scroll to see all dates
+
+	const handleViewModeChange = useCallback((mode: string) => {
+		setViewMode(mode);
+		setZoomLevel(0); // Reset zoom to 0 when view mode changes
+
+		// Set baseDate to current month when switching views
+		const today = new Date();
+		setBaseDate(new Date(today.getFullYear(), today.getMonth(), 1));
+	}, []);
+
+	// Save handler - persists current schedule state
+	const handleSave = useCallback(async () => {
+		// Confirmation dialog
+		const confirmed = window.confirm(
+			`Save ${scheduledMOs.length} scheduled MOs?\n\n` +
+				'This will persist your current schedule modifications to the backend.',
+		);
+
+		if (!confirmed) {
+			return;
+		}
+
+		try {
+			// Deep clone current state for saving
+			const moToSave = scheduledMOs.map((mo) => ({
+				...mo,
+				startTime: new Date(mo.startTime),
+				endTime: new Date(mo.endTime),
+			}));
+
+			// Deep clone queueMOs for saving
+			const queueMOsToSave = queueMOs.map((mo) => ({
+				...mo,
+				dueDate: new Date(mo.dueDate),
+			}));
+
+			// Call save mutation
+			await saveScheduleMutation.mutateAsync({
+				scheduledMOs: moToSave,
+				machines: machines,
+				queueMOs: queueMOsToSave,
+			});
+
+			// Update originalMOs so Reset works correctly
+			setOriginalMOs(moToSave);
+			setOverriddenPrintedMOs(new Set());
+			// Clear selection after successful save
+			setSelectedMOs(new Set());
+			setSelectedMO(null);
+			setSelectedQueueMOs(new Set());
+			showToast('Schedule saved successfully!', 'success');
+		} catch (error) {
+			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+			showToast(`Failed to save schedule: ${errorMessage}`, 'error');
+		}
+	}, [scheduledMOs, machines, queueMOs, saveScheduleMutation, showToast]);
+
+	// Finalize handler - saves schedule to final path
+	const handleFinalize = useCallback(async () => {
+		// Confirmation dialog
+		const confirmed = window.confirm(
+			`Finalize ${scheduledMOs.length} scheduled MOs?\n\n` +
+				'This will save the schedule to the final path and make it permanent.',
+		);
+
+		if (!confirmed) {
+			return;
+		}
+
+		try {
+			// Deep clone current state for finalizing
+			const moToFinalize = scheduledMOs.map((mo) => ({
+				...mo,
+				startTime: new Date(mo.startTime),
+				endTime: new Date(mo.endTime),
+			}));
+
+			// Deep clone queueMOs for finalizing
+			const queueMOsToFinalize = queueMOs.map((mo) => ({
+				...mo,
+				dueDate: new Date(mo.dueDate),
+			}));
+
+			// Call finalize mutation
+			await finalizeScheduleMutation.mutateAsync({
+				scheduledMOs: moToFinalize,
+				machines: machines,
+				queueMOs: queueMOsToFinalize,
+			});
+
+			// Update originalMOs so Reset works correctly
+			setOriginalMOs(moToFinalize);
+			setOverriddenPrintedMOs(new Set());
+			// Clear selection after successful finalize
+			setSelectedMOs(new Set());
+			setSelectedMO(null);
+			setSelectedQueueMOs(new Set());
+			// Exit Edit Mode after successful finalize
+			setShuffleMode(false);
+			showToast('Schedule finalized successfully!', 'success');
+		} catch (error) {
+			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+			showToast(`Failed to finalize schedule: ${errorMessage}`, 'error');
+		}
+	}, [scheduledMOs, machines, queueMOs, finalizeScheduleMutation, showToast]);
+
+	const handleAutoSchedule = useCallback(
+		(mode: AutoScheduleMode) => {
+			const activeLocation = selectedLocations[0] ?? ScheduleFacilityCode.NFLD;
+			setAutoScheduleModeInFlight(mode);
+			autoScheduleMutation.mutate(
+				{
+					mode,
+					location: activeLocation,
+				},
+				{
+					onSuccess: () => {
+						const modeLabel = mode === 'primary' ? 'Primary' : 'Normal';
+						showToast(`${modeLabel} auto schedule completed`, 'success');
+					},
+					onError: (err) => {
+						const message = err instanceof Error ? err.message : 'Unknown error';
+						const modeLabel = mode === 'primary' ? 'Primary' : 'Normal';
+						showToast(`${modeLabel} auto schedule failed: ${message}`, 'error');
+					},
+					onSettled: () => {
+						setAutoScheduleModeInFlight(null);
+					},
+				},
+			);
+		},
+		[autoScheduleMutation, selectedLocations, showToast],
+	);
+
+	const handlePrimaryAutoSchedule = useCallback(() => {
+		handleAutoSchedule('primary');
+	}, [handleAutoSchedule]);
+
+	const handleNormalAutoSchedule = useCallback(() => {
+		handleAutoSchedule('normal');
+	}, [handleAutoSchedule]);
+
+	const handleUndo = () => {
+		const confirmed = window.confirm(
+			'Reset all changes?\n\n' +
+				'This will reset the edited schedule (df_schedule_edited.csv) to match the intermediate schedule (df_schedule_intermediate.csv) and reset unscheduled MOs to df_unscheduled_mo.csv. All unsaved modifications will be lost.',
+		);
+
+		if (!confirmed) {
+			return;
+		}
+
+		resetScheduleMutation.mutate(undefined, {
+			onSuccess: async (result) => {
+				// Clear selection after successful reset
+				setSelectedMOs(new Set());
+				setSelectedMO(null);
+				setSelectedQueueMOs(new Set());
+				setOverriddenPrintedMOs(new Set());
+
+				// Update scheduled MOs
+				update(result.scheduledData);
+
+				// Update unscheduled MOs
+				if (result.unscheduledData && result.unscheduledData.length > 0) {
+					const transformedUnscheduled = transformUnscheduledMos(result.unscheduledData);
+					setQueueMOs(transformedUnscheduled);
+				}
+
+				// Invalidate the query cache to ensure fresh data is loaded
+				await queryClient.invalidateQueries({ queryKey: [QUERY_KEY_PREDICTION_RESULTS] });
+
+				showToast('Schedule reset successfully', 'success');
+			},
+		});
+	};
+
+	// Memoize additional callbacks
+	const handleToggleChangeover = useCallback(() => {
+		setShowChangeoverDetails((prev) => !prev);
+	}, []);
+
+	const handleCloseChangeover = useCallback(() => {
+		setShowChangeoverDetails(false);
+	}, []);
+
+	const handleToggleQueue = useCallback(() => {
+		setShowQueue((prev) => !prev);
+	}, []);
+
+	const toggleGlobalLocation = useCallback((facility: ScheduleFacilityCode) => {
+		setSelectedLocations([facility]);
+	}, []);
+
+	const handleExportUnscheduledCsv = useCallback(async () => {
+		try {
+			await exportUnscheduledMosMutation.mutateAsync();
+			showToast('Unscheduled MOs exported successfully', 'success');
+		} catch (_error) {
+			showToast('Failed to export unscheduled MOs', 'error');
+		}
+	}, [exportUnscheduledMosMutation, showToast]);
+
+	const handleOpenAbandonMOsDialog = useCallback(() => {
+		if (selectedQueueMOs.size > 0) {
+			setAbandonMOsDialogOpen(true);
+		}
+	}, [selectedQueueMOs]);
+
+	const handleCloseAbandonMOsDialog = useCallback(() => {
+		if (!abandonMosMutation.isPending) {
+			setAbandonMOsDialogOpen(false);
+		}
+	}, [abandonMosMutation.isPending]);
+
+	const handleConfirmAbandonMOs = useCallback(() => {
+		const moIdsToAbandon = Array.from(selectedQueueMOs);
+		if (moIdsToAbandon.length === 0) {
+			setAbandonMOsDialogOpen(false);
+			return;
+		}
+
+		abandonMosMutation.mutate(
+			{
+				selectedMoIds: moIdsToAbandon,
+				queueMOs,
+			},
+			{
+				onSuccess: (result) => {
+					setQueueMOs(result.updatedQueueMOs);
+					setSelectedQueueMOs(new Set());
+					setLastSelectedQueueMOId(null);
+					setAbandonMOsDialogOpen(false);
+					showToast(`Abandoned ${moIdsToAbandon.length} MO${moIdsToAbandon.length !== 1 ? 's' : ''}`, 'success');
+				},
+				onError: (error) => {
+					const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+					showToast(`Failed to abandon MO(s): ${errorMessage}`, 'error');
+				},
+			},
+		);
+	}, [selectedQueueMOs, abandonMosMutation, queueMOs, showToast]);
+
+	const handleToggleShuffle = useCallback(async () => {
+		if (shuffleMode) {
+			setUnsavedChangesDialogOpen(true);
+			return;
+		}
+
+		// Clear selection when entering edit mode
+		setSelectedMOs(new Set());
+		setSelectedMO(null);
+		setSelectedQueueMOs(new Set());
+		setShuffleMode(!shuffleMode);
+	}, [shuffleMode]);
+
+	// Handle proceed from unsaved changes dialog - toggle shuffle mode
+	const handleProceedExit = useCallback(() => {
+		setUnsavedChangesDialogOpen(false);
+		// Clear selection when exiting edit mode
+		setSelectedMOs(new Set());
+		setSelectedMO(null);
+		setSelectedQueueMOs(new Set());
+		setShuffleMode(false);
+	}, []);
+
+	// Handle cancel from unsaved changes dialog
+	const handleCancelExit = useCallback(() => {
+		setUnsavedChangesDialogOpen(false);
+	}, []);
+
+	const handleCloseMODetails = useCallback(() => {
+		setSelectedMO(null);
+	}, []);
+
+	const handleDragStart = useCallback(
+		(e: React.DragEvent, mo: QueueMO | ScheduledMO, isScheduled: boolean = false) => {
+			if (isScheduled && (mo as ScheduledMO).locked) {
+				e.preventDefault();
+				return;
+			}
+
+			e.dataTransfer.setData('moId', mo.id);
+			e.dataTransfer.setData('isScheduled', isScheduled ? 'true' : 'false');
+			if (isScheduled) {
+				const scheduledMO = mo as ScheduledMO;
+				e.dataTransfer.setData('currentMachineId', scheduledMO.machineId);
+				e.dataTransfer.effectAllowed = 'move';
+				setOriginalMOs([...scheduledMOs]);
+
+				// Set draggedItem for table highlighting
+				const machineMOs = scheduledMOs
+					.filter((m) => m.machineId === scheduledMO.machineId)
+					.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+				const index = machineMOs.findIndex((m) => m.id === scheduledMO.id);
+				setDraggedItem({ machineId: scheduledMO.machineId, index });
+
+				const durationMs = scheduledMO.endTime.getTime() - scheduledMO.startTime.getTime();
+				const updatedMOs = scheduledMOs
+					.filter((m) => m.id !== mo.id)
+					.map((m) => {
+						if (m.machineId === scheduledMO.machineId && m.startTime >= scheduledMO.startTime) {
+							const newStartTime = new Date(m.startTime.getTime() - durationMs);
+							const newEndTime = new Date(m.endTime.getTime() - durationMs);
+							return {
+								...m,
+								startTime: newStartTime,
+								endTime: newEndTime,
+							};
+						}
+						return m;
+					});
+				setScheduledMOs(updatedMOs);
+				setDraggedMO(scheduledMO);
+			} else {
+				e.dataTransfer.effectAllowed = 'copy';
+			}
+		},
+		[scheduledMOs],
+	);
+
+	const handleQueueDragStart = useCallback(
+		(e: React.DragEvent, mo: QueueMO) => {
+			if (!shuffleMode) {
+				e.preventDefault();
+				return;
+			}
+			handleDragStart(e, mo);
+			setDraggedQueueMO(mo);
+			setOriginalMOs([...scheduledMOs]);
+		},
+		[handleDragStart, shuffleMode, scheduledMOs],
+	);
+
+	// Clear queue drag state when drag is cancelled (e.g., dropped outside valid area)
+	useEffect(() => {
+		const handleDragEnd = () => {
+			// Small delay to allow handleDrop to process first
+			setTimeout(() => {
+				setDraggedQueueMO((prev) => {
+					if (prev) {
+						// If still set, drag was cancelled
+						setQueueDragPosition(null);
+						return null;
+					}
+					return prev;
+				});
+			}, 100);
+		};
+
+		window.addEventListener('dragend', handleDragEnd);
+		return () => {
+			window.removeEventListener('dragend', handleDragEnd);
+		};
+	}, []);
+
+	// Convert ScheduledMO to QueueMO - ensure all details match
+	const convertScheduledToQueueMO = useCallback(
+		(scheduledMO: ScheduledMO): QueueMO => {
+			const machine = machineMap.get(scheduledMO.machineId);
+			const machineConfig = machine?.config || 'M07';
+			const location = machine?.facility || 'Northfield';
+
+			const legacyId = scheduledMO.originalCsvRow?.legacy_id;
+
+			return {
+				id: scheduledMO.id, // Keep same ID
+				sku: scheduledMO.sku, // Keep same SKU
+				legacyId: legacyId, // Extract and preserve legacyId
+				style: scheduledMO.style, // Keep same style
+				color: scheduledMO.color, // Keep same color
+				size: scheduledMO.size, // Keep same size
+				quantity: scheduledMO.quantity, // Keep same quantity
+				priority: scheduledMO.priority, // Keep same priority
+				dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // Default 7 days from now
+				estimatedDuration: scheduledMO.duration, // Keep same duration
+				machineConfig: machineConfig,
+				location: location,
+				originalMo: scheduledMO.originalMo, // Preserve original mo
+				originalProgram: scheduledMO.originalProgram, // Preserve original program
+				originalLegacyId: legacyId, // Preserve original legacyId
+				originalCsvRow: scheduledMO.originalCsvRow, // Preserve original CSV row to maintain batch and other fields
+				// Note: originalProductFamily and originalRunTime are not in ScheduledMO, so they remain undefined
+			};
+		},
+		[machineMap],
+	);
+
+	// Handle move to unscheduled from MO Details Panel - show dialog
+	const handleMoveToUnscheduled = useCallback((mo: ScheduledMO) => {
+		setMoToMove(mo);
+		setMoveToUnscheduledDialogOpen(true);
+	}, []);
+
+	// Confirm move to unscheduled
+	const handleConfirmMoveToUnscheduled = useCallback(() => {
+		if (!moToMove) return;
+
+		// Convert to QueueMO
+		const queueMO = convertScheduledToQueueMO(moToMove);
+
+		// Add to queueMOs as the first element
+		setQueueMOs((prev) => [queueMO, ...prev]);
+
+		// Highlight the newly added MO
+		setHighlightedQueueMOIds(new Set([queueMO.id]));
+
+		// Remove highlight after 3 seconds with fade-out
+		setTimeout(() => {
+			setHighlightedQueueMOIds(new Set());
+		}, 3000);
+
+		// Remove from scheduledMOs and shift remaining MOs left
+		const durationMs = moToMove.endTime.getTime() - moToMove.startTime.getTime();
+		setScheduledMOs((prev) => {
+			return prev
+				.filter((m) => m.id !== moToMove.id)
+				.map((m) => {
+					// Shift MOs on the same machine that come after the removed MO
+					if (m.machineId === moToMove.machineId && m.startTime >= moToMove.startTime) {
+						const newStartTime = new Date(m.startTime.getTime() - durationMs);
+						const newEndTime = new Date(m.endTime.getTime() - durationMs);
+						return {
+							...m,
+							startTime: newStartTime,
+							endTime: newEndTime,
+						};
+					}
+					return m;
+				});
+		});
+
+		// Close dialogs and details panel
+		setMoveToUnscheduledDialogOpen(false);
+		setMoToMove(null);
+		setSelectedMO(null);
+	}, [moToMove, convertScheduledToQueueMO]);
+
+	// Cancel move to unscheduled
+	const handleCancelMoveToUnscheduled = useCallback(() => {
+		setMoveToUnscheduledDialogOpen(false);
+		setMoToMove(null);
+	}, []);
+
+	const isMOPrinted = useCallback(
+		(mo: ScheduledMO): boolean => {
+			if (overriddenPrintedMOs.has(mo.id)) return false;
+			return Boolean(mo.printed);
+		},
+		[overriddenPrintedMOs],
+	);
+
+	// Multi-select handlers
+	const handleMOClick = useCallback(
+		(
+			mo: ScheduledMO,
+			event?: React.MouseEvent,
+			options?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; orderedVisibleIds?: string[] },
+		) => {
+			const orderedIds = options?.orderedVisibleIds || [];
+			const isShiftRangeSelect = Boolean(options?.shiftKey && lastSelectedScheduledMOId && orderedIds.length > 0);
+
+			if (isShiftRangeSelect && lastSelectedScheduledMOId) {
+				setSelectedMOs((prev) => {
+					const newSet = new Set(prev);
+					const startIdx = orderedIds.indexOf(lastSelectedScheduledMOId);
+					const endIdx = orderedIds.indexOf(mo.id);
+					if (startIdx !== -1 && endIdx !== -1) {
+						const from = Math.min(startIdx, endIdx);
+						const to = Math.max(startIdx, endIdx);
+						for (let i = from; i <= to; i += 1) {
+							newSet.add(orderedIds[i]);
+						}
+					} else {
+						newSet.add(mo.id);
+					}
+					return newSet;
+				});
+				setSelectedMO(null);
+				setLastSelectedScheduledMOId(mo.id);
+				return;
+			}
+
+			if (event && (event.ctrlKey || event.metaKey)) {
+				// Ctrl/Cmd+Click: Toggle selection
+				setSelectedMOs((prev) => {
+					const newSet = new Set(prev);
+					if (newSet.has(mo.id)) {
+						newSet.delete(mo.id);
+					} else {
+						newSet.add(mo.id);
+					}
+					return newSet;
+				});
+				setSelectedMO(null); // Clear single selection when multi-selecting
+				setLastSelectedScheduledMOId(mo.id);
+				return;
+			}
+
+			// Regular click: Single selection
+			setSelectedMO(mo);
+			setSelectedMOs(new Set()); // Clear multi-selection
+			setLastSelectedScheduledMOId(mo.id);
+		},
+		[lastSelectedScheduledMOId],
+	);
+
+	const handleMOCheckboxToggle = useCallback(
+		(
+			moId: string,
+			checked: boolean,
+			options?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; orderedVisibleIds?: string[] },
+		) => {
+			const orderedIds = options?.orderedVisibleIds || [];
+			const isShiftRangeSelect = Boolean(options?.shiftKey && lastSelectedScheduledMOId && orderedIds.length > 0);
+
+			setSelectedMOs((prev) => {
+				const newSet = new Set(prev);
+
+				if (isShiftRangeSelect && lastSelectedScheduledMOId) {
+					const startIdx = orderedIds.indexOf(lastSelectedScheduledMOId);
+					const endIdx = orderedIds.indexOf(moId);
+					if (startIdx !== -1 && endIdx !== -1) {
+						const from = Math.min(startIdx, endIdx);
+						const to = Math.max(startIdx, endIdx);
+						for (let i = from; i <= to; i += 1) {
+							if (checked) {
+								newSet.add(orderedIds[i]);
+							} else {
+								newSet.delete(orderedIds[i]);
+							}
+						}
+						return newSet;
+					}
+				}
+
+				if (checked) {
+					newSet.add(moId);
+				} else {
+					newSet.delete(moId);
+				}
+				return newSet;
+			});
+			setSelectedMO(null); // Clear single selection when multi-selecting
+			setLastSelectedScheduledMOId(moId);
+		},
+		[lastSelectedScheduledMOId],
+	);
+
+	// Handle clearing all selected MOs
+	const handleClearSelection = useCallback(() => {
+		setSelectedMOs(new Set());
+		setSelectedMO(null);
+		setLastSelectedScheduledMOId(null);
+	}, []);
+
+	// Handle checkbox toggle for unscheduled MOs
+	const handleQueueMOCheckboxToggle = useCallback(
+		(
+			moId: string,
+			checked: boolean,
+			options?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; orderedVisibleIds?: string[] },
+		) => {
+			const orderedIds = options?.orderedVisibleIds || [];
+			const isShiftRangeSelect = Boolean(options?.shiftKey && lastSelectedQueueMOId && orderedIds.length > 0);
+
+			setSelectedQueueMOs((prev) => {
+				const newSet = new Set(prev);
+
+				if (isShiftRangeSelect && lastSelectedQueueMOId) {
+					const startIdx = orderedIds.indexOf(lastSelectedQueueMOId);
+					const endIdx = orderedIds.indexOf(moId);
+					if (startIdx !== -1 && endIdx !== -1) {
+						const from = Math.min(startIdx, endIdx);
+						const to = Math.max(startIdx, endIdx);
+						for (let i = from; i <= to; i += 1) {
+							if (checked) {
+								newSet.add(orderedIds[i]);
+							} else {
+								newSet.delete(orderedIds[i]);
+							}
+						}
+						return newSet;
+					}
+				}
+
+				// Ctrl/Cmd and regular click both support additive/removal toggle behavior.
+				if (checked) {
+					newSet.add(moId);
+				} else {
+					newSet.delete(moId);
+				}
+				return newSet;
+			});
+
+			setLastSelectedQueueMOId(moId);
+		},
+		[lastSelectedQueueMOId],
+	);
+
+	// Handle appending multiple unscheduled MOs to a machine
+	const handleAppendQueueMOsToMachine = useCallback(
+		(targetMachineId: string) => {
+			if (selectedQueueMOs.size === 0) return;
+
+			// Get selected queue MOs
+			const mosToAppend = queueMOs.filter((mo) => selectedQueueMOs.has(mo.id));
+
+			if (mosToAppend.length === 0) return;
+
+			const targetMachine = machineMap.get(targetMachineId);
+			if (!targetMachine) {
+				alert(`Machine ${targetMachineId} not found`);
+				return;
+			}
+
+			// Get target machine's existing MOs, sorted by start time
+			const targetMachineMOs = scheduledMOs
+				.filter((mo) => mo.machineId === targetMachineId)
+				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+			// Calculate start time for appended MOs (at the end of existing MOs)
+			let startTime: Date;
+			if (targetMachineMOs.length > 0) {
+				const lastMO = targetMachineMOs[targetMachineMOs.length - 1];
+				startTime = new Date(lastMO.endTime.getTime() + 30 * 60 * 1000); // 30 min gap
+			} else {
+				// No existing MOs, use timeline start
+				startTime = new Date(timelineStart);
+				startTime.setHours(6, 0, 0, 0);
+			}
+
+			// Convert queue MOs to scheduled MOs and append sequentially
+			const newScheduledMOs: ScheduledMO[] = [];
+			let currentTime = new Date(startTime);
+
+			for (const queueMO of mosToAppend) {
+				const durationMs = queueMO.estimatedDuration * 60 * 60 * 1000; // Convert hours to milliseconds
+				const endTime = new Date(currentTime.getTime() + durationMs);
+
+				const { color: blockColor } = getEventTypeColorAndLabel(undefined, queueMO.sku);
+
+				// Ensure originalCsvRow has legacy_id if QueueMO has it
+				let originalCsvRow = queueMO.originalCsvRow ? { ...queueMO.originalCsvRow } : {};
+				if (queueMO.legacyId || queueMO.originalLegacyId) {
+					const legacyIdValue = queueMO.originalLegacyId || queueMO.legacyId;
+					// Only set if it's a valid non-empty string (not "unknown" or empty)
+					if (
+						legacyIdValue &&
+						String(legacyIdValue).trim() &&
+						String(legacyIdValue).trim().toLowerCase() !== 'unknown'
+					) {
+						originalCsvRow.legacy_id = legacyIdValue;
+						originalCsvRow['legacy_id'] = legacyIdValue;
+					}
+				}
+
+				const scheduledMO: ScheduledMO = {
+					id: queueMO.id,
+					machineId: targetMachineId,
+					sku: queueMO.sku,
+					style: queueMO.style,
+					color: queueMO.color,
+					size: queueMO.size,
+					quantity: queueMO.quantity,
+					priority: queueMO.priority,
+					startTime: new Date(currentTime),
+					endTime: endTime,
+					duration: queueMO.estimatedDuration,
+					locked: false,
+					blockColor: blockColor,
+					event_type: undefined,
+					originalMo: queueMO.originalMo,
+					originalProgram: queueMO.originalProgram,
+					originalCsvRow: originalCsvRow, // Preserve original CSV row with legacy_id if available
+					printed: false,
+				};
+
+				newScheduledMOs.push(scheduledMO);
+				currentTime = new Date(endTime);
+			}
+
+			// Add new scheduled MOs to existing ones
+			const updatedScheduledMOs = [...scheduledMOs, ...newScheduledMOs].sort((a, b) => {
+				if (a.machineId !== b.machineId) {
+					return a.machineId.localeCompare(b.machineId);
+				}
+				return a.startTime.getTime() - b.startTime.getTime();
+			});
+
+			// Remove appended MOs from queue
+			const updatedQueueMOs = queueMOs.filter((mo) => !selectedQueueMOs.has(mo.id));
+
+			setScheduledMOs(updatedScheduledMOs);
+			setQueueMOs(updatedQueueMOs);
+			setSelectedQueueMOs(new Set()); // Clear selection
+
+			showToast(
+				`Appended ${mosToAppend.length} MO${mosToAppend.length !== 1 ? 's' : ''} to ${targetMachineId}`,
+				'success',
+			);
+		},
+		[selectedQueueMOs, queueMOs, scheduledMOs, machineMap, timelineStart, showToast],
+	);
+
+	// Handle moving multiple scheduled MOs to unscheduled
+	const handleMoveMultipleMOsToUnscheduled = useCallback(() => {
+		if (selectedMOs.size === 0) return;
+
+		// Get selected MOs
+		const mosToMove = scheduledMOs.filter((mo) => selectedMOs.has(mo.id));
+
+		if (mosToMove.length === 0) return;
+
+		// Convert all selected MOs to QueueMOs
+		const queueMOsToAdd = mosToMove.map((mo) => convertScheduledToQueueMO(mo));
+
+		// Add to queueMOs as the first elements (most recent at top)
+		setQueueMOs((prev) => [...queueMOsToAdd, ...prev]);
+
+		// Highlight all newly added MOs
+		if (queueMOsToAdd.length > 0) {
+			const highlightedIds = new Set(queueMOsToAdd.map((mo) => mo.id));
+			setHighlightedQueueMOIds(highlightedIds);
+			// Remove highlight after 3 seconds
+			setTimeout(() => {
+				setHighlightedQueueMOIds(new Set());
+			}, 3000);
+		}
+
+		// Group MOs by machine for efficient processing
+		const mosByMachine = new Map<string, ScheduledMO[]>();
+		for (const mo of mosToMove) {
+			if (!mosByMachine.has(mo.machineId)) {
+				mosByMachine.set(mo.machineId, []);
+			}
+			mosByMachine.get(mo.machineId)!.push(mo);
+		}
+
+		// Remove from scheduledMOs and shift remaining MOs left for each machine
+		setScheduledMOs((prev) => {
+			// First, remove all selected MOs
+			let updated = prev.filter((mo) => !selectedMOs.has(mo.id));
+
+			// Process each machine separately to shift remaining MOs
+			for (const machineId of mosByMachine.keys()) {
+				// Get remaining MOs on this machine, sorted by start time
+				const remainingMOs = updated
+					.filter((mo) => mo.machineId === machineId)
+					.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+				// Shift remaining MOs to fill gaps
+				if (remainingMOs.length > 0) {
+					// Find the earliest start time among remaining MOs (preserve original timing)
+					const earliestStartTime = remainingMOs[0].startTime;
+
+					// Pack MOs tightly starting from the earliest start time
+					let currentTime = new Date(earliestStartTime);
+
+					// Update MOs for this machine - process in order
+					for (let i = 0; i < remainingMOs.length; i++) {
+						const mo = remainingMOs[i];
+						const duration = mo.endTime.getTime() - mo.startTime.getTime();
+						const newStartTime =
+							i === 0
+								? new Date(earliestStartTime) // First MO keeps original start time
+								: new Date(currentTime); // Subsequent MOs packed tightly
+						const newEndTime = new Date(newStartTime.getTime() + duration);
+
+						// Update currentTime for next iteration
+						currentTime = newEndTime;
+
+						// Update the MO in the array
+						updated = updated.map((m) => {
+							if (m.id === mo.id) {
+								return {
+									...m,
+									startTime: newStartTime,
+									endTime: newEndTime,
+								};
+							}
+							return m;
+						});
+					}
+				}
+			}
+
+			return updated;
+		});
+
+		// Clear selection
+		setSelectedMOs(new Set());
+		setSelectedMO(null);
+
+		showToast(`Moved ${mosToMove.length} MO${mosToMove.length !== 1 ? 's' : ''} to unscheduled`, 'success');
+	}, [selectedMOs, scheduledMOs, convertScheduledToQueueMO, showToast]);
+
+	const handleMoveMOsToMachine = useCallback(
+		(targetMachineId: string) => {
+			if (selectedMOs.size === 0) return;
+
+			// Get all selected MOs
+			const mosToMove = scheduledMOs.filter((mo) => selectedMOs.has(mo.id));
+
+			// Get target machine MOs, sorted by start time
+			const targetMachineMOs = scheduledMOs
+				.filter((mo) => mo.machineId === targetMachineId)
+				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+			// Create a set of MO IDs that already exist in the target machine
+			const existingMOIdsInTarget = new Set(targetMachineMOs.map((mo) => mo.id));
+
+			// Filter out MOs that are already in the target machine
+			const mosToMoveFiltered = mosToMove.filter((mo) => !existingMOIdsInTarget.has(mo.id));
+			const skippedMOs = mosToMove.filter((mo) => existingMOIdsInTarget.has(mo.id));
+
+			// If all MOs are duplicates, show message and return early
+			if (mosToMoveFiltered.length === 0) {
+				setSelectedMOs(new Set()); // Clear selection
+				setSelectedMO(null);
+				showToast(
+					`All selected MO${mosToMove.length !== 1 ? 's' : '(s)'} are already in ${targetMachineId}. No changes made.`,
+					'info',
+				);
+				return;
+			}
+
+			// Calculate start time for moved MOs (at the end of existing MOs)
+			let startTime: Date;
+			if (targetMachineMOs.length > 0) {
+				const lastMO = targetMachineMOs[targetMachineMOs.length - 1];
+				startTime = new Date(lastMO.endTime.getTime() + 30 * 60 * 1000); // 30 min gap
+			} else {
+				// No existing MOs, use timeline start or first MO's start time
+				startTime =
+					mosToMoveFiltered.length > 0 ? new Date(mosToMoveFiltered[0].startTime) : new Date(timelineStart);
+			}
+
+			// Create updated MOs
+			const updatedMOs: ScheduledMO[] = [];
+			let currentTime = new Date(startTime);
+
+			// Add moved MOs to target machine
+			for (const mo of mosToMoveFiltered) {
+				const duration = mo.endTime.getTime() - mo.startTime.getTime();
+				updatedMOs.push({
+					...mo,
+					machineId: targetMachineId,
+					startTime: new Date(currentTime),
+					endTime: new Date(currentTime.getTime() + duration),
+				});
+				currentTime = new Date(currentTime.getTime() + duration);
+			}
+
+			// Remove moved MOs from source machines and update remaining MOs
+			// Only consider MOs that were actually moved (not skipped)
+			const movedMOIds = new Set(mosToMoveFiltered.map((mo) => mo.id));
+			const sourceMachines = new Set(mosToMoveFiltered.map((mo) => mo.machineId));
+			const otherMOs = scheduledMOs.filter((mo) => !movedMOIds.has(mo.id));
+
+			// For each source machine, shift remaining MOs to fill gaps
+			for (const sourceMachineId of sourceMachines) {
+				const sourceMOs = otherMOs
+					.filter((mo) => mo.machineId === sourceMachineId)
+					.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+				// Pack MOs tightly starting from the first MO's original start time
+				if (sourceMOs.length > 0) {
+					const firstMOOriginalStartTime = sourceMOs[0].startTime;
+					let packTime = new Date(firstMOOriginalStartTime);
+
+					for (const mo of sourceMOs) {
+						const duration = mo.endTime.getTime() - mo.startTime.getTime();
+						updatedMOs.push({
+							...mo,
+							startTime: new Date(packTime),
+							endTime: new Date(packTime.getTime() + duration),
+						});
+						packTime = new Date(packTime.getTime() + duration);
+					}
+				}
+			}
+
+			// Add all other MOs (from machines not involved in the move)
+			const unaffectedMOs = scheduledMOs.filter(
+				(mo) => !movedMOIds.has(mo.id) && !sourceMachines.has(mo.machineId),
+			);
+			updatedMOs.push(...unaffectedMOs);
+
+			setScheduledMOs(updatedMOs);
+			setSelectedMOs(new Set()); // Clear selection
+			setSelectedMO(null);
+
+			// Build success message with details about moved and skipped MOs
+			let message = `Moved ${mosToMoveFiltered.length} MO${mosToMoveFiltered.length !== 1 ? 's' : ''} to ${targetMachineId}`;
+			if (skippedMOs.length > 0) {
+				message += `. Skipped ${skippedMOs.length} MO${skippedMOs.length !== 1 ? 's' : ''} already in ${targetMachineId}`;
+			}
+			showToast(message, 'success');
+		},
+		[selectedMOs, scheduledMOs, timelineStart, showToast],
+	);
+
+	// New DragDropContext handlers for scheduled MOs (similar to FactoryRescheduleV2) - memoized
+	const onDragStart = useCallback(
+		(result: DragStart) => {
+			// Prevent drag if multiple MOs are selected
+			if (selectedMOs.size > 0) {
+				return;
+			}
+
+			const { source, draggableId } = result;
+
+			// Get all MOs for the source machine, sorted by start time
+			const machineMOs = scheduledMOs
+				.filter((mo) => mo.machineId === source.droppableId)
+				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+			// Find the dragged MO by ID
+			const draggedSchedule = machineMOs.find((mo) => mo.id === draggableId);
+
+			if (!draggedSchedule || draggedSchedule.locked) {
+				return;
+			}
+
+			// Find the index in the sorted array
+			const index = machineMOs.findIndex((mo) => mo.id === draggableId);
+
+			if (isMOPrinted(draggedSchedule)) {
+				setPendingDragOperation({
+					draggedMO: draggedSchedule,
+					source: {
+						droppableId: source.droppableId,
+						index: index,
+					},
+				});
+				setPrintedDialogOpen(true);
+				setPrintedDragOverride(false);
+				return;
+			}
+
+			// Allow the drag to start
+			setDraggedItem({
+				machineId: source.droppableId,
+				index: index,
+			});
+			setOriginalMOs([...scheduledMOs]);
+			setDraggedMO(draggedSchedule);
+			setDragDestination(null);
+		},
+		[scheduledMOs, selectedMOs, isMOPrinted],
+	);
+
+	// Track drag destination for visual preview - memoized
+	const onDragUpdate = useCallback((update: DragUpdate) => {
+		const { destination } = update;
+		if (destination) {
+			setDragDestination({
+				droppableId: destination.droppableId,
+				index: destination.index,
+			});
+		} else {
+			setDragDestination(null);
+		}
+	}, []);
+
+	const handlePrintedOverride = useCallback(() => {
+		if (!pendingDragOperation) return;
+
+		setOverriddenPrintedMOs((prev) => {
+			const next = new Set(prev);
+			next.add(pendingDragOperation.draggedMO.id);
+			return next;
+		});
+
+		setDraggedItem({
+			machineId: pendingDragOperation.source.droppableId,
+			index: pendingDragOperation.source.index,
+		});
+		setOriginalMOs([...scheduledMOs]);
+		setDraggedMO(pendingDragOperation.draggedMO);
+		setDragDestination(null);
+		setPrintedDragOverride(true);
+		setPrintedDialogOpen(false);
+		setPendingDragOperation(null);
+	}, [pendingDragOperation, scheduledMOs]);
+
+	const handlePrintedCancel = useCallback(() => {
+		setPrintedDialogOpen(false);
+		setPendingDragOperation(null);
+		setPrintedDragOverride(false);
+		if (originalMOs.length > 0) {
+			setScheduledMOs([...originalMOs]);
+		}
+		setDraggedItem(null);
+		setDraggedMO(null);
+		setOriginalMOs([]);
+	}, [originalMOs]);
+
+	const onDragEnd = useCallback(
+		(result: DropResult) => {
+			const { source, destination } = result;
+
+			if (pendingDragOperation && !printedDragOverride) {
+				setDraggedItem(null);
+				setDragDestination(null);
+				if (originalMOs.length > 0) {
+					setScheduledMOs([...originalMOs]);
+				}
+				setDraggedMO(null);
+				setOriginalMOs([]);
+				if (!printedDialogOpen) {
+					setPrintedDialogOpen(true);
+				}
+				return;
+			}
+
+			setDraggedItem(null);
+			setDragDestination(null);
+
+			if (!destination) {
+				if (originalMOs.length > 0) {
+					setScheduledMOs([...originalMOs]);
+				}
+				setDraggedMO(null);
+				setOriginalMOs([]);
+				if (pendingDragOperation) {
+					setPendingDragOperation(null);
+					setPrintedDragOverride(false);
+					setPrintedDialogOpen(false);
+				}
+				return;
+			}
+
+			// Get the dragged MO - use sorted arrays to match the index
+			const sourceMachineMOs = scheduledMOs
+				.filter((mo) => mo.machineId === source.droppableId)
+				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+			const draggedMO = sourceMachineMOs[source.index];
+
+			if (!draggedMO || draggedMO.locked) {
+				if (originalMOs.length > 0) {
+					setScheduledMOs([...originalMOs]);
+				}
+				setDraggedMO(null);
+				setOriginalMOs([]);
+				if (pendingDragOperation) {
+					setPendingDragOperation(null);
+					setPrintedDialogOpen(false);
+				}
+				return;
+			}
+
+			// Verify dragged MO belongs to source machine
+			if (draggedMO.machineId !== source.droppableId) {
+				if (originalMOs.length > 0) {
+					setScheduledMOs([...originalMOs]);
+				}
+				setDraggedMO(null);
+				setOriginalMOs([]);
+				return;
+			}
+
+			if (source.droppableId === destination.droppableId && source.index === destination.index) {
+				if (originalMOs.length > 0) {
+					setScheduledMOs([...originalMOs]);
+				}
+				setDraggedMO(null);
+				setOriginalMOs([]);
+				return;
+			}
+
+			// Calculate the duration of the dragged MO
+			const draggedDuration = draggedMO.endTime.getTime() - draggedMO.startTime.getTime();
+
+			// Get destination machine MOs, sorted by start time
+			const destMachineMOs = scheduledMOs
+				.filter((mo) => mo.machineId === destination.droppableId)
+				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+			// Process destination machine:
+			// 1. Keep all MOs before destination.index unchanged
+			// 2. Insert dragged MO at destination.index
+			// 3. Shift all MOs from destination.index onwards to the right by draggedDuration
+			const updatedDestMOs: ScheduledMO[] = [];
+
+			// Add all MOs before the insertion point (unchanged)
+			for (let i = 0; i < destination.index && i < destMachineMOs.length; i++) {
+				updatedDestMOs.push({ ...destMachineMOs[i] });
+			}
+
+			// Determine the start time for the inserted MO
+			let insertStartTime: Date;
+			if (destination.index === 0) {
+				// Inserting at the beginning - use the earliest start time from destination machine or source MO's start time
+				insertStartTime =
+					destMachineMOs.length > 0 ? new Date(destMachineMOs[0].startTime) : new Date(draggedMO.startTime);
+			} else if (destination.index < destMachineMOs.length) {
+				// Inserting before an existing MO - use that MO's start time
+				insertStartTime = new Date(destMachineMOs[destination.index].startTime);
+			} else {
+				// Inserting at the end - use the last MO's end time
+				const lastMO = destMachineMOs[destMachineMOs.length - 1];
+				insertStartTime = new Date(lastMO.endTime.getTime() + 30 * 60 * 1000); // 30 min gap
+			}
+
+			// Create the inserted MO with updated machineId if different
+			const insertedMO: ScheduledMO = {
+				...draggedMO,
+				machineId: destination.droppableId,
+				startTime: insertStartTime,
+				endTime: new Date(insertStartTime.getTime() + draggedDuration),
+			};
+			updatedDestMOs.push(insertedMO);
+
+			// Shift all MOs from destination.index onwards to the right by draggedDuration
+			for (let i = destination.index; i < destMachineMOs.length; i++) {
+				const mo = destMachineMOs[i];
+				updatedDestMOs.push({
+					...mo,
+					startTime: new Date(mo.startTime.getTime() + draggedDuration),
+					endTime: new Date(mo.endTime.getTime() + draggedDuration),
+				});
+			}
+
+			// Process source machine (if different from destination):
+			// 1. Remove the dragged MO
+			// 2. Shift all MOs after source.index to the left by draggedDuration
+			let updatedSourceMOs: ScheduledMO[] = [];
+
+			if (source.droppableId !== destination.droppableId) {
+				// Add all MOs before the removed index (unchanged)
+				for (let i = 0; i < source.index; i++) {
+					updatedSourceMOs.push({ ...sourceMachineMOs[i] });
+				}
+
+				// Shift all MOs after source.index to the left by draggedDuration
+				for (let i = source.index + 1; i < sourceMachineMOs.length; i++) {
+					const mo = sourceMachineMOs[i];
+					updatedSourceMOs.push({
+						...mo,
+						startTime: new Date(mo.startTime.getTime() - draggedDuration),
+						endTime: new Date(mo.endTime.getTime() - draggedDuration),
+					});
+				}
+			} else {
+				// Same machine: handle reordering within the same machine
+				// Strategy: Remove dragged MO, insert at destination, then pack all MOs tightly
+				// Preserve the first MO's start time (don't move it to beginning of month)
+
+				// Step 1: Remove the dragged MO and create array without it
+				const moListWithoutDragged: ScheduledMO[] = [];
+				for (let i = 0; i < sourceMachineMOs.length; i++) {
+					if (i !== source.index) {
+						moListWithoutDragged.push(sourceMachineMOs[i]);
+					}
+				}
+
+				// Step 2: Insert dragged MO at destination index (adjusted for removal)
+				const adjustedDestIndex = source.index < destination.index ? destination.index - 1 : destination.index;
+				const moListWithInserted: ScheduledMO[] = [...moListWithoutDragged];
+				moListWithInserted.splice(adjustedDestIndex, 0, draggedMO);
+
+				// Step 3: Pack all MOs tightly starting from the first MO's original start time
+				// Preserve the first MO's start time (index 0 in original array)
+				const firstMOOriginalStartTime = sourceMachineMOs[0].startTime;
+				let currentTime = new Date(firstMOOriginalStartTime);
+
+				updatedSourceMOs = moListWithInserted.map((mo, index) => {
+					// For the first MO, preserve its original start time
+					if (index === 0) {
+						const duration = mo.endTime.getTime() - mo.startTime.getTime();
+						currentTime = new Date(firstMOOriginalStartTime.getTime() + duration);
+						return {
+							...mo,
+							startTime: new Date(firstMOOriginalStartTime),
+							endTime: new Date(firstMOOriginalStartTime.getTime() + duration),
+						};
+					} else {
+						// For all other MOs, pack them tightly (no gaps)
+						const duration = mo.endTime.getTime() - mo.startTime.getTime();
+						const newStartTime = new Date(currentTime);
+						const newEndTime = new Date(currentTime.getTime() + duration);
+						currentTime = new Date(newEndTime);
+						return {
+							...mo,
+							startTime: newStartTime,
+							endTime: newEndTime,
+						};
+					}
+				});
+			}
+
+			// Combine all MOs
+			const otherMOs = scheduledMOs.filter(
+				(mo) => mo.machineId !== source.droppableId && mo.machineId !== destination.droppableId,
+			);
+
+			const newScheduledMOs = [
+				...otherMOs,
+				...(source.droppableId === destination.droppableId
+					? updatedSourceMOs
+					: [...updatedSourceMOs, ...updatedDestMOs]),
+			];
+
+			setScheduledMOs(newScheduledMOs);
+
+			setDraggedMO(null);
+			setOriginalMOs([]);
+			if (pendingDragOperation) {
+				setPendingDragOperation(null);
+				setPrintedDragOverride(false);
+			}
+		},
+		[scheduledMOs, machines, pendingDragOperation, printedDragOverride, originalMOs, printedDialogOpen],
+	);
+
+	// Get filtered scheduled MOs for the table (same as visibleMOs, sorted by machine and start time)
+	const getFilteredScheduledMOs = useMemo(() => {
+		return visibleMOs
+			.filter((item) => item.matchesFilter !== false)
+			.map((item) => item.mo)
+			.sort((a, b) => {
+				if (a.machineId !== b.machineId) {
+					return a.machineId.localeCompare(b.machineId);
+				}
+				return a.startTime.getTime() - b.startTime.getTime();
+			});
+	}, [visibleMOs]);
+
+	const handleDrop = useCallback(
+		(e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => {
+			e.preventDefault();
+			e.stopPropagation();
+
+			// Clear queue drag state
+			setQueueDragPosition(null);
+
+			const moId = e.dataTransfer.getData('moId');
+			const isScheduled = e.dataTransfer.getData('isScheduled') === 'true';
+
+			let dropDate: Date;
+			if (timelineContainer) {
+				const rect = timelineContainer.getBoundingClientRect();
+				const x = e.clientX - rect.left;
+
+				// Calculate effective column width based on view mode
+				let effectiveColumnWidth: number;
+				if (viewMode === 'hourly' && hourRange.length > 0) {
+					// For hourly view, calculate width per hour
+					const containerWidth = rect.width;
+					effectiveColumnWidth = Math.max(50, containerWidth / hourRange.length);
+				} else if (viewMode === 'day') {
+					// For day view, calculate width per day
+					const containerWidth = rect.width;
+					effectiveColumnWidth = Math.max(200, containerWidth / dateRange.length);
+				} else {
+					// For month view, use dayColumnWidth
+					effectiveColumnWidth = dayColumnWidth;
+				}
+
+				if (viewMode === 'hourly' && hourRange.length > 0) {
+					// Calculate which hour column and position within that hour
+					const hourIndex = Math.floor(x / effectiveColumnWidth);
+					const hourIndexClamped = Math.max(0, Math.min(hourIndex, hourRange.length - 1));
+					const targetHour = hourRange[hourIndexClamped];
+					dropDate = new Date(targetHour);
+
+					// Calculate exact position within the hour (0-60 minutes)
+					const positionInHour = (x % effectiveColumnWidth) / effectiveColumnWidth;
+					const minutes = Math.floor(positionInHour * 60);
+					dropDate.setMinutes(minutes, 0, 0);
+				} else if (viewMode === 'day') {
+					// Calculate which day and position within that day
+					const dayIndex = Math.floor(x / effectiveColumnWidth);
+					const dayIndexClamped = Math.max(0, Math.min(dayIndex, dateRange.length - 1));
+					const targetDate = dateRange[dayIndexClamped];
+					dropDate = new Date(targetDate);
+
+					// Calculate exact time within the day (0-24 hours)
+					const positionInDay = (x % effectiveColumnWidth) / effectiveColumnWidth;
+					const hours = Math.floor(positionInDay * 24);
+					const minutes = Math.floor((positionInDay * 24 - hours) * 60);
+					dropDate.setHours(hours, minutes, 0, 0);
+				} else {
+					// Month view - use day-based calculation
+					const dayIndex = Math.floor(x / effectiveColumnWidth);
+					const dayIndexClamped = Math.max(0, Math.min(dayIndex, dateRange.length - 1));
+					const targetDate = dateRange[dayIndexClamped];
+					dropDate = new Date(targetDate);
+					dropDate.setHours(6, 0, 0, 0);
+				}
+			} else {
+				dropDate = new Date(timelineStart);
+				dropDate.setHours(6, 0, 0, 0);
+			}
+
+			if (isScheduled) {
+				const scheduledMO = draggedMO || scheduledMOs.find((mo) => mo.id === moId);
+				if (!scheduledMO || scheduledMO.locked) {
+					if (originalMOs.length > 0) {
+						setScheduledMOs([...originalMOs]);
+					}
+					setDraggedMO(null);
+					setOriginalMOs([]);
+					return;
+				}
+
+				const targetMachine = machineMap.get(targetMachineId);
+				if (!targetMachine) {
+					if (originalMOs.length > 0) {
+						setScheduledMOs([...originalMOs]);
+					}
+					setDraggedMO(null);
+					setOriginalMOs([]);
+					alert(`Machine ${targetMachineId} not found`);
+					return;
+				}
+
+				let targetMachineMOs = scheduledMOs.filter((mo) => mo.machineId === targetMachineId && mo.id !== moId);
+				const durationMs = scheduledMO.endTime.getTime() - scheduledMO.startTime.getTime();
+				const leftMO = targetMachineMOs
+					.filter((mo) => mo.endTime <= dropDate)
+					.sort((a, b) => b.endTime.getTime() - a.endTime.getTime())[0];
+				const rightMO = targetMachineMOs
+					.filter((mo) => mo.startTime > dropDate)
+					.sort((a, b) => a.startTime.getTime() - b.startTime.getTime())[0];
+
+				let newStartTime: Date;
+				if (leftMO) {
+					newStartTime = new Date(leftMO.endTime);
+				} else {
+					newStartTime = new Date(dropDate);
+					newStartTime.setHours(6, 0, 0, 0);
+				}
+
+				const newEndTime = new Date(newStartTime.getTime() + durationMs);
+				let updatedMOs = [...scheduledMOs];
+
+				if (draggedMO && draggedMO.machineId !== targetMachineId && originalMOs.length > 0) {
+					const originalTargetMachineMOs = originalMOs.filter((mo) => mo.machineId === targetMachineId);
+					targetMachineMOs = originalTargetMachineMOs;
+					const leftMOOriginal = targetMachineMOs
+						.filter((mo) => mo.endTime <= dropDate)
+						.sort((a, b) => b.endTime.getTime() - a.endTime.getTime())[0];
+					const rightMOOriginal = targetMachineMOs
+						.filter((mo) => mo.startTime > dropDate)
+						.sort((a, b) => a.startTime.getTime() - b.startTime.getTime())[0];
+
+					if (leftMOOriginal) {
+						newStartTime = new Date(leftMOOriginal.endTime);
+					} else {
+						newStartTime = new Date(dropDate);
+						newStartTime.setHours(6, 0, 0, 0);
+					}
+
+					const newEndTimeOriginal = new Date(newStartTime.getTime() + durationMs);
+					updatedMOs = scheduledMOs.map((mo) => {
+						if (mo.machineId === targetMachineId) {
+							const originalMO = originalMOs.find((orig) => orig.id === mo.id);
+							if (originalMO) {
+								return originalMO;
+							}
+						}
+						return mo;
+					});
+
+					if (rightMOOriginal && newEndTimeOriginal > rightMOOriginal.startTime) {
+						const shiftAmount = newEndTimeOriginal.getTime() - rightMOOriginal.startTime.getTime();
+						updatedMOs = updatedMOs.map((mo) => {
+							if (mo.machineId === targetMachineId && mo.startTime >= rightMOOriginal.startTime) {
+								const newStart = new Date(mo.startTime.getTime() + shiftAmount);
+								const duration = mo.endTime.getTime() - mo.startTime.getTime();
+								return {
+									...mo,
+									startTime: newStart,
+									endTime: new Date(newStart.getTime() + duration),
+								};
+							}
+							return mo;
+						});
+					}
+
+					newEndTime.setTime(newStartTime.getTime() + durationMs);
+				} else {
+					if (rightMO && newEndTime > rightMO.startTime) {
+						const shiftAmount = newEndTime.getTime() - rightMO.startTime.getTime();
+						updatedMOs = updatedMOs.map((mo) => {
+							if (mo.machineId === targetMachineId && mo.startTime >= rightMO.startTime) {
+								const newStart = new Date(mo.startTime.getTime() + shiftAmount);
+								const duration = mo.endTime.getTime() - mo.startTime.getTime();
+								return {
+									...mo,
+									startTime: newStart,
+									endTime: new Date(newStart.getTime() + duration),
+								};
+							}
+							return mo;
+						});
+					}
+				}
+
+				const updatedMO: ScheduledMO = {
+					...scheduledMO,
+					machineId: targetMachineId,
+					startTime: newStartTime,
+					endTime: newEndTime,
+				};
+
+				updatedMOs.push(updatedMO);
+				updatedMOs.sort((a, b) => {
+					if (a.machineId !== b.machineId) {
+						return a.machineId.localeCompare(b.machineId);
+					}
+					return a.startTime.getTime() - b.startTime.getTime();
+				});
+
+				setScheduledMOs(updatedMOs);
+				setDraggedMO(null);
+				setOriginalMOs([]);
+			} else {
+				const moIndex = queueMOs.findIndex((mo) => mo.id === moId);
+				if (moIndex === -1) {
+					setDraggedQueueMO(null);
+					setQueueDragPosition(null);
+					return;
+				}
+
+				const queueMO = queueMOs[moIndex];
+				const targetMachine = machineMap.get(targetMachineId);
+
+				if (!targetMachine) {
+					alert(`Machine ${targetMachineId} not found`);
+					return;
+				}
+
+				// Check if machine config matches, but allow scheduling anyway with a warning
+				// The user can manually schedule to any machine, and the system will handle compatibility
+				if (targetMachine.config !== queueMO.machineConfig) {
+					// Optional: Show a warning but allow scheduling
+					// Uncomment the line below if you want to block incompatible configs
+					// alert(
+					// 	`Warning: Machine config mismatch (${targetMachine.config} vs ${queueMO.machineConfig}). Scheduling anyway...`,
+					// );
+				}
+
+				const targetMachineMOs = scheduledMOs
+					.filter((mo) => mo.machineId === targetMachineId)
+					.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+				const newMODuration = queueMO.estimatedDuration * 60 * 60 * 1000; // Convert hours to milliseconds
+
+				// Find the MO that should come before the new one:
+				// 1. MOs that end before or at dropDate
+				// 2. MOs that contain dropDate (startTime <= dropDate && endTime > dropDate)
+				const previousMO = targetMachineMOs
+					.filter((mo) => mo.endTime <= dropDate || (mo.startTime <= dropDate && mo.endTime > dropDate))
+					.sort((a, b) => b.endTime.getTime() - a.endTime.getTime())[0];
+
+				// Place the new MO after the previous one, or at dropDate if no previous MO
+				let startTime: Date;
+				let endTime: Date;
+				if (previousMO) {
+					// Always place after the previous MO's end time
+					startTime = new Date(previousMO.endTime);
+				} else {
+					startTime = new Date(dropDate);
+					startTime.setHours(6, 0, 0, 0);
+				}
+
+				endTime = new Date(startTime.getTime() + newMODuration);
+
+				// Find all MOs that would overlap with the new MO (any MO that starts before newMO.endTime and ends after newMO.startTime)
+				// Exclude the previousMO from overlapping check since we're placing after it
+				const overlappingMOs = targetMachineMOs.filter((mo) => {
+					if (previousMO && mo.id === previousMO.id) {
+						return false; // Don't count the previous MO as overlapping
+					}
+					return mo.startTime < endTime && mo.endTime > startTime;
+				});
+
+				// Shift all overlapping MOs to the right
+				let updatedMOs = [...scheduledMOs];
+				if (overlappingMOs.length > 0) {
+					// Find the earliest start time of overlapping MOs
+					const earliestOverlapStart = overlappingMOs.reduce((earliest, mo) => {
+						return mo.startTime < earliest ? mo.startTime : earliest;
+					}, overlappingMOs[0].startTime);
+
+					// Calculate shift amount: how much we need to shift to place new MO before the overlapping ones
+					const shiftAmount = endTime.getTime() - earliestOverlapStart.getTime();
+
+					// Shift all MOs that start at or after the earliest overlap start time
+					updatedMOs = updatedMOs.map((mo) => {
+						if (mo.machineId === targetMachineId && mo.startTime >= earliestOverlapStart) {
+							const newStart = new Date(mo.startTime.getTime() + shiftAmount);
+							const duration = mo.endTime.getTime() - mo.startTime.getTime();
+							return {
+								...mo,
+								startTime: newStart,
+								endTime: new Date(newStart.getTime() + duration),
+							};
+						}
+						return mo;
+					});
+				}
+
+				const { color: blockColor } = getEventTypeColorAndLabel(undefined, queueMO.sku);
+				// Preserve legacy_id and original CSV payload when dragging from unscheduled to Gantt.
+				let originalCsvRow = queueMO.originalCsvRow ? { ...queueMO.originalCsvRow } : {};
+				if (queueMO.legacyId || queueMO.originalLegacyId) {
+					const legacyIdValue = queueMO.originalLegacyId || queueMO.legacyId;
+					if (
+						legacyIdValue &&
+						String(legacyIdValue).trim() &&
+						String(legacyIdValue).trim().toLowerCase() !== 'unknown'
+					) {
+						originalCsvRow.legacy_id = legacyIdValue;
+						originalCsvRow['legacy_id'] = legacyIdValue;
+					}
+				}
+
+				const scheduledMO: ScheduledMO = {
+					id: queueMO.id,
+					machineId: targetMachineId,
+					sku: queueMO.sku,
+					style: queueMO.style,
+					color: queueMO.color,
+					size: queueMO.size,
+					quantity: queueMO.quantity,
+					priority: queueMO.priority,
+					startTime: startTime,
+					endTime: endTime,
+					duration: queueMO.estimatedDuration,
+					locked: false,
+					blockColor: blockColor,
+					event_type: undefined,
+					originalMo: queueMO.originalMo,
+					originalProgram: queueMO.originalProgram,
+					originalCsvRow: originalCsvRow,
+					printed: false,
+				};
+
+				// Add the new MO and sort
+				updatedMOs.push(scheduledMO);
+				updatedMOs.sort((a, b) => {
+					if (a.machineId !== b.machineId) {
+						return a.machineId.localeCompare(b.machineId);
+					}
+					return a.startTime.getTime() - b.startTime.getTime();
+				});
+
+				setScheduledMOs(updatedMOs);
+				setQueueMOs((prev) => prev.filter((mo) => mo.id !== moId));
+				setDraggedQueueMO(null);
+				setQueueDragPosition(null);
+			}
+		},
+		[
+			draggedMO,
+			scheduledMOs,
+			queueMOs,
+			machines,
+			dayColumnWidth,
+			dateRange,
+			hourRange,
+			timelineStart,
+			machineMap,
+			viewMode,
+		],
+	);
+
+	const handleDragOver = useCallback(
+		(e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => {
+			// Allow drops from queue panel (unscheduled MOs) - preventDefault is required for drop to work
+			// Check if this is a native HTML5 drag (from queue panel) vs DragDropContext drag
+			// Native drags will have types set, DragDropContext drags won't
+			const hasData = e.dataTransfer.types.length > 0;
+			if (hasData && draggedQueueMO) {
+				e.preventDefault();
+				e.stopPropagation();
+				// Set drop effect to copy for queue MOs
+				e.dataTransfer.dropEffect = 'copy';
+
+				// Calculate drop position for visual feedback
+				let dropDate: Date;
+				if (timelineContainer) {
+					const rect = timelineContainer.getBoundingClientRect();
+					const x = e.clientX - rect.left;
+
+					// Calculate effective column width based on view mode
+					let effectiveColumnWidth: number;
+					if (viewMode === 'hourly' && hourRange.length > 0) {
+						// For hourly view, calculate width per hour
+						const containerWidth = rect.width;
+						effectiveColumnWidth = Math.max(50, containerWidth / hourRange.length);
+					} else if (viewMode === 'day') {
+						// For day view, calculate width per day
+						const containerWidth = rect.width;
+						effectiveColumnWidth = Math.max(200, containerWidth / dateRange.length);
+					} else {
+						// For month view, use dayColumnWidth
+						effectiveColumnWidth = dayColumnWidth;
+					}
+
+					if (viewMode === 'hourly' && hourRange.length > 0) {
+						// Calculate which hour column and position within that hour
+						const hourIndex = Math.floor(x / effectiveColumnWidth);
+						const hourIndexClamped = Math.max(0, Math.min(hourIndex, hourRange.length - 1));
+						const targetHour = hourRange[hourIndexClamped];
+						dropDate = new Date(targetHour);
+
+						// Calculate exact position within the hour (0-60 minutes)
+						const positionInHour = (x % effectiveColumnWidth) / effectiveColumnWidth;
+						const minutes = Math.floor(positionInHour * 60);
+						dropDate.setMinutes(minutes, 0, 0);
+					} else if (viewMode === 'day') {
+						// Calculate which day and position within that day
+						const dayIndex = Math.floor(x / effectiveColumnWidth);
+						const dayIndexClamped = Math.max(0, Math.min(dayIndex, dateRange.length - 1));
+						const targetDate = dateRange[dayIndexClamped];
+						dropDate = new Date(targetDate);
+
+						// Calculate exact time within the day (0-24 hours)
+						const positionInDay = (x % effectiveColumnWidth) / effectiveColumnWidth;
+						const hours = Math.floor(positionInDay * 24);
+						const minutes = Math.floor((positionInDay * 24 - hours) * 60);
+						dropDate.setHours(hours, minutes, 0, 0);
+					} else {
+						// Month view - use day-based calculation
+						const dayIndex = Math.floor(x / effectiveColumnWidth);
+						const dayIndexClamped = Math.max(0, Math.min(dayIndex, dateRange.length - 1));
+						const targetDate = dateRange[dayIndexClamped];
+						dropDate = new Date(targetDate);
+						dropDate.setHours(6, 0, 0, 0);
+					}
+				} else {
+					dropDate = new Date(timelineStart);
+					dropDate.setHours(6, 0, 0, 0);
+				}
+
+				setQueueDragPosition({ machineId: targetMachineId, dropDate });
+			}
+		},
+		[draggedQueueMO, dayColumnWidth, dateRange, hourRange, timelineStart, viewMode],
+	);
+
+	if ((!shuffleMode && (isPending || isMachineCapacityPending)) || isUnscheduledMosPending) {
+		return (
+			<Box
+				sx={{
+					minHeight: 'calc(100vh - 75px)',
+					display: 'flex',
+					flexDirection: 'column',
+					justifyContent: 'center',
+					alignItems: 'center',
+					gap: 2,
+					backgroundColor: '#f9fafb',
+				}}
+			>
+				<Spinner />
+				<Typography variant='h6' sx={{ color: 'text.primary' }}>
+					Loading schedule data...
+				</Typography>
+			</Box>
+		);
+	}
+
+	// Show error state
+	if (error) {
+		const errorMessage = error instanceof Error ? error.message : 'Failed to load schedule data';
+		return (
+			<Box
+				sx={{
+					minHeight: 'calc(100vh - 75px)',
+					display: 'flex',
+					flexDirection: 'column',
+					justifyContent: 'center',
+					alignItems: 'center',
+					gap: 2,
+					backgroundColor: '#f9fafb',
+					padding: 4,
+				}}
+			>
+				<Typography variant='h6' sx={{ color: 'error.main' }}>
+					Error loading schedule data
+				</Typography>
+				<Typography variant='body2' sx={{ color: 'text.secondary' }}>
+					{errorMessage}
+				</Typography>
+				<Button
+					variant='contained'
+					onClick={() => {
+						refetch();
+					}}
+				>
+					Retry
+				</Button>
+			</Box>
+		);
+	}
+
+	return (
+		<div className='flex flex-col bg-gray-50' style={{ height: 'calc(100vh - 75px)' }}>
+			<Header />
+
+			<Toolbar
+				scheduledCount={matchingVisibleMOsCount}
+				scheduledQuantity={scheduledQuantity}
+				unscheduledCount={filteredQueue.length}
+				unscheduledQuantity={unscheduledQuantity}
+				changeovers={changeovers}
+				onSave={handleSave}
+				onFinalize={handleFinalize}
+				onUndo={handleUndo}
+				onChangeoverClick={handleToggleChangeover}
+				shuffleMode={shuffleMode}
+				onShuffleModeToggle={handleToggleShuffle}
+				isSaving={saveScheduleMutation.isPending}
+				isFinalizing={finalizeScheduleMutation.isPending}
+				isResetting={resetScheduleMutation.isPending}
+				isAutoScheduling={autoScheduleMutation.isPending}
+				autoScheduleModeInFlight={autoScheduleModeInFlight}
+				onAutoSchedulePrimary={handlePrimaryAutoSchedule}
+				onAutoScheduleNormal={handleNormalAutoSchedule}
+				isLoadingIntermediateSchedule={shuffleMode && isPending}
+				selectedLocations={selectedLocations}
+				onToggleLocation={toggleGlobalLocation}
+				scheduleLocation={location}
+			/>
+			<Suspense fallback={null}>
+				<ChangeoverModal
+					show={showChangeoverDetails}
+					onClose={handleCloseChangeover}
+					changeovers={changeovers}
+				/>
+			</Suspense>
+
+			<FrozenPeriodDialog
+				open={printedDialogOpen}
+				onOverride={handlePrintedOverride}
+				onCancel={handlePrintedCancel}
+			/>
+
+			<UnsavedChangesDialog
+				open={unsavedChangesDialogOpen}
+				onProceed={handleProceedExit}
+				onCancel={handleCancelExit}
+			/>
+
+			<MoveToUnscheduledDialog
+				open={moveToUnscheduledDialogOpen}
+				mo={moToMove}
+				onConfirm={handleConfirmMoveToUnscheduled}
+				onCancel={handleCancelMoveToUnscheduled}
+			/>
+
+			<AbandonMOsDialog
+				open={abandonMOsDialogOpen}
+				selectedCount={selectedQueueMOs.size}
+				isPending={abandonMosMutation.isPending}
+				onCancel={handleCloseAbandonMOsDialog}
+				onConfirm={handleConfirmAbandonMOs}
+			/>
+
+			<div className='flex-1 flex overflow-hidden'>
+				{/* Left Side - Filters (QueuePanel) */}
+				<QueuePanel
+					showQueue={showQueue}
+					filteredQueue={filteredQueue}
+					queueSearch={queueSearch}
+					queueFilter={queueFilter}
+					filterOptions={filterOptions}
+					machines={machines}
+					selectedMachines={selectedMachines}
+					shuffleMode={shuffleMode}
+					onToggleQueue={handleToggleQueue}
+					onSearchChange={setQueueSearch}
+					onFilterChange={setQueueFilter}
+					onDragStart={handleQueueDragStart}
+					onMachinesChange={setSelectedMachines}
+					highlightedMOId={highlightedQueueMOIds}
+					selectedQueueMOs={selectedQueueMOs}
+					onQueueMOCheckboxToggle={handleQueueMOCheckboxToggle}
+					onAppendToMachine={handleAppendQueueMOsToMachine}
+					onAbandonSelected={handleOpenAbandonMOsDialog}
+					isAbandonPending={abandonMosMutation.isPending}
+					queueMOs={queueMOs}
+					onExportCsv={handleExportUnscheduledCsv}
+					isExportingCsv={exportUnscheduledMosMutation.isPending}
+				/>
+
+				{/* Right Side - Table on top, Gantt below */}
+				<div className='flex-1 flex flex-col overflow-hidden'>
+					{/* Table Section - Top with max 5 visible rows */}
+					<ScheduleTableWrapper
+						allSchedules={getFilteredScheduledMOs}
+						draggedItem={draggedItem}
+						getSKUColor={getSKUColor}
+						visibleMachinesCount={visibleMachines.length}
+						totalMachinesCount={machines.length}
+						scheduledMOsCount={scheduledMOs.length}
+						visibleMOsCount={matchingVisibleMOsCount}
+						onFilterClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+							setScheduledFilterAnchorEl(e.currentTarget);
+							setScheduledFilterModalOpen(true);
+						}}
+						hasActiveFilters={hasActiveScheduledFilters}
+					/>
+
+					{/* Gantt Chart Section - Bottom with its own scroll */}
+					<div className='flex-1 overflow-auto relative' style={{ minHeight: 0 }}>
+						{shuffleMode && isPending && (
+							<div
+								className='absolute inset-0 bg-white bg-opacity-80 flex flex-col items-center justify-center z-50'
+								style={{ backdropFilter: 'blur(2px)' }}
+							>
+								<Spinner />
+								<Typography variant='h6' sx={{ color: 'text.primary', mt: 2 }}>
+									Loading intermediate schedule...
+								</Typography>
+							</div>
+						)}
+						<DragDropContext onDragStart={onDragStart} onDragUpdate={onDragUpdate} onDragEnd={onDragEnd}>
+							<GanttChart
+								viewMode={viewMode}
+								timelineStart={timelineStart}
+								timelineEnd={timelineEnd}
+								numDays={numDays}
+								dateRange={dateRange}
+								hourRange={hourRange}
+								dayColumnWidth={dayColumnWidth}
+								zoomLevel={zoomLevel}
+								onZoomChange={handleZoomChange}
+								onZoomDragStart={handleZoomDragStart}
+								onZoomDragEnd={handleZoomDragEnd}
+								isZoomDragging={isZoomDragging}
+								scheduledSearch={scheduledSearch}
+								onScheduledSearchChange={setScheduledSearch}
+								visibleMachines={visibleMachines}
+								machineRemainingCapacityMap={machineRemainingCapacityMap}
+								machineCapacitySortOrder={machineCapacitySortOrder}
+								onMachineCapacitySortOrderChange={setMachineCapacitySortOrder}
+								visibleMOs={visibleMOs}
+								selectedMO={selectedMO}
+								selectedMOs={selectedMOs}
+								draggedItem={draggedItem}
+								dragDestination={dragDestination}
+								draggedQueueMO={draggedQueueMO}
+								queueDragPosition={queueDragPosition}
+								pulseAnimation={pulseAnimation}
+								shuffleMode={shuffleMode}
+								scrollToMOId={scrollToMOId}
+								scheduledScrollTrigger={scheduledScrollTrigger}
+								onViewModeChange={handleViewModeChange}
+								onDrop={handleDrop}
+								onDragOver={handleDragOver}
+								onMOClick={handleMOClick}
+								onMOCheckboxToggle={handleMOCheckboxToggle}
+								onMoveMOsToMachine={handleMoveMOsToMachine}
+								onMoveMOsToUnscheduled={handleMoveMultipleMOsToUnscheduled}
+								onClearSelection={handleClearSelection}
+							/>
+						</DragDropContext>
+					</div>
+				</div>
+
+				<MODetailsPanel
+					selectedMO={selectedMO}
+					onClose={handleCloseMODetails}
+					onMoveToUnscheduled={handleMoveToUnscheduled}
+				/>
+			</div>
+
+			<Footer
+				machineCount={visibleMachines.length}
+				scheduledMOCount={matchingVisibleMOsCount}
+				changeovers={changeovers}
+			/>
+
+			{/* Scheduled MOs Filter Popover */}
+			<FilterModal
+				open={scheduledFilterModalOpen}
+				anchorEl={scheduledFilterAnchorEl}
+				onClose={() => {
+					setScheduledFilterModalOpen(false);
+					setScheduledFilterAnchorEl(null);
+				}}
+				onApply={(search: string, filter: QueueFilter, machines: string[]) => {
+					setScheduledSearch(search);
+					setScheduledFilter(filter);
+					setSelectedMachines(machines);
+					setScheduledFilterModalOpen(false);
+					setScheduledFilterAnchorEl(null);
+				}}
+				queueSearch={scheduledSearch}
+				queueFilter={scheduledFilter}
+				selectedMachines={selectedMachines}
+				filterOptions={filterOptions}
+				machines={machines}
+				title='Filter Scheduled MOs'
+				showRemainingCapacityFilter
+			/>
+		</div>
+	);
+};
+
+export default CHMScheduleApp;

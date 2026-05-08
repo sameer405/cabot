@@ -1,0 +1,165 @@
+@import 'tailwindcss';
+
+body {
+	margin: 0;
+	background-color: rgb(242, 242, 242);
+}
+
+table {
+	border-collapse: collapse;
+}
+
+th,
+td {
+	border: 2px solid rgb(220, 221, 225);
+}
+
+/* Row highlighting in table */
+.table-row-highlighted {
+	background-color: #fef2f2 !important; /* Light red background */
+	border-left: 4px solid #dc2626 !important;
+}
+.table-row-updated {
+	background-color: #f0f9ff !important;
+	border-left: 4px solid #3b82f6 !important;
+	animation: pulse-blue 1s ease-in-out;
+}
+@keyframes pulse-blue {
+	0% {
+		background-color: #dbeafe !important;
+	}
+	50% {
+		background-color: #f0f9ff !important;
+	}
+	100% {
+		background-color: #f0f9ff !important;
+	}
+}
+
+/* API updated row highlighting */
+.table-row-api-updated {
+	background-color: #f0f9ff !important;
+	border-left: 4px solid #3b82f6 !important;
+	animation: pulse-api 2s ease-in-out;
+}
+
+@keyframes pulse-api {
+	0% {
+		background-color: #dbeafe !important;
+	}
+	50% {
+		background-color: #f0f9ff !important;
+	}
+	100% {
+		background-color: #f0f9ff !important;
+	}
+}
+
+/* Alternating row colors */
+.MuiTableRow-root:nth-of-type(even) {
+	background-color: #f9f9f9;
+}
+
+.MuiTableRow-root:nth-of-type(odd) {
+	background-color: #ffffff;
+}
+
+.semicircle-container {
+	display: flex;
+	justify-content: center;
+}
+
+.custom-right-arrow {
+	position: absolute !important;
+	right: 30px;
+	margin-right: -15px;
+	z-index: 1;
+	border: 1px solid grey;
+	border-width: 0 3px 3px 0;
+	display: inline-block;
+	padding: 6px;
+	opacity: 0.8;
+	cursor: pointer;
+	transform: rotate(-45deg);
+}
+
+.custom-right-arrow:hover {
+	opacity: 1;
+}
+
+.custom-left-arrow {
+	position: absolute !important;
+	left: 30px;
+	margin-left: -15px;
+	z-index: 1;
+	border: 1px solid grey;
+	border-width: 0 3px 3px 0;
+	display: inline-block;
+	padding: 6px;
+	opacity: 0.8;
+	cursor: pointer;
+	transform: rotate(135deg);
+}
+
+.custom-left-arrow {
+	opacity: 1;
+}
+
+/* Factory Reschedule System V2 Styles */
+@keyframes pulse-red {
+	0% {
+		box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7);
+	}
+	70% {
+		box-shadow: 0 0 0 10px rgba(220, 38, 38, 0);
+	}
+	100% {
+		box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
+	}
+}
+
+@keyframes pulse-blue {
+	0% {
+		background-color: #dbeafe;
+	}
+	50% {
+		background-color: #f0f9ff;
+	}
+	100% {
+		background-color: #f0f9ff;
+	}
+}
+
+/* Table highlighting */
+.table-row.highlighted {
+	background: #fef2f2 !important;
+	border-left: 4px solid #dc2626 !important;
+	animation: pulse-blue 1s ease-in-out;
+}
+
+.table-row.even-row {
+	background: #f9f9f9;
+}
+
+.table-row.even-row:hover {
+	background: #f1f5f9;
+}
+
+.text-highlight {
+	color: #dc2626;
+	font-weight: 600;
+}
+
+/* Highlight fade animation for newly added MOs */
+@keyframes highlightFade {
+	0% {
+		background-color: #fef3c7;
+		box-shadow:
+			0 0 0 3px rgba(251, 191, 36, 0.5),
+			0 4px 6px rgba(0, 0, 0, 0.1);
+	}
+	100% {
+		background-color: #f9fafb;
+		box-shadow: none;
+	}
+}

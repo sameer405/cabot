@@ -1,0 +1,30 @@
+# Node / frontend
+node_modules/
+dist/
+build/
+.DS_Store
+*.local
+.env
+.env.local
+
+# Yarn 4 caches (keep config files like .yarnrc.yml, drop binary state)
+**/.yarn/cache/
+**/.yarn/install-state.gz
+**/.yarn/build-state.yml
+**/.yarn/unplugged/
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Python / backend
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Private notes (do not share)
+CLAUDE.md
+docs/
