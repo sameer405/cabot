@@ -1,4 +1,9 @@
-import { DashboardData, ScheduleRow, WINDOW_HOURS, LookbackWindow, FutureWindow } from './types';
+import { DashboardData, FinishedMoRow, ScheduleRow, WINDOW_HOURS, LookbackWindow, FutureWindow } from './types';
+
+// Floor-floor SLA: pairs going from machine done → scan station shouldn't take longer than this.
+// Within the window: orange/healthy buffer. Beyond it: red/worker probably forgot.
+// Easy to tune later or expose as a setting.
+export const UNSCANNED_HEALTHY_HOURS = 6;
 
 export function formatNumber(n: number): string {
 	if (!Number.isFinite(n)) return '–';
@@ -71,6 +76,8 @@ export interface LookbackBucket {
 	qtyProduced: number;
 	runMinutes: number;
 	changeovers: number;
+	// Finished MOs on this machine within the window, newest first.
+	mos: FinishedMoRow[];
 }
 
 export function buildLookback(data: DashboardData, now: Date, window: LookbackWindow) {
@@ -92,7 +99,7 @@ export function buildLookback(data: DashboardData, now: Date, window: LookbackWi
 	const ensure = (id: string): LookbackBucket => {
 		let b = buckets.get(id);
 		if (!b) {
-			b = { machine_id: id, mosCompleted: 0, qtyProduced: 0, runMinutes: 0, changeovers: 0 };
+			b = { machine_id: id, mosCompleted: 0, qtyProduced: 0, runMinutes: 0, changeovers: 0, mos: [] };
 			buckets.set(id, b);
 		}
 		return b;
@@ -102,6 +109,7 @@ export function buildLookback(data: DashboardData, now: Date, window: LookbackWi
 		const b = ensure(r.machine_id);
 		b.mosCompleted += 1;
 		b.qtyProduced += Number(r.ordered_qty) || 0;
+		b.mos.push(r);
 	}
 	for (const r of runInWindow) {
 		const b = ensure(r.machine_id);
@@ -110,6 +118,12 @@ export function buildLookback(data: DashboardData, now: Date, window: LookbackWi
 	for (const r of changeoverInWindow) {
 		const b = ensure(r.machine_id);
 		b.changeovers += 1;
+	}
+
+	for (const b of buckets.values()) {
+		b.mos.sort(
+			(a, b2) => (b2.finishDate?.getTime() ?? 0) - (a.finishDate?.getTime() ?? 0),
+		);
 	}
 
 	const totals = {
@@ -128,6 +142,37 @@ export function buildLookback(data: DashboardData, now: Date, window: LookbackWi
 	const rows = Array.from(buckets.values()).sort((a, b) => b.qtyProduced - a.qtyProduced);
 
 	return { totals, rows, windowStart };
+}
+
+export interface UnscannedMo {
+	mo: string;
+	machine_id: string;
+	sku: string;
+	ordered_qty: number;
+	finishDate: Date;
+	hoursSinceFinish: number;
+	severity: 'healthy' | 'overdue';
+}
+
+/** All finished MOs that haven't been scanned yet. Sorted oldest-first (most overdue at top). */
+export function buildUnscanned(data: DashboardData, now: Date): UnscannedMo[] {
+	const out: UnscannedMo[] = [];
+	for (const r of data.finishedMos) {
+		if (r.isScanned) continue;
+		if (!r.finishDate) continue;
+		const hours = (now.getTime() - r.finishDate.getTime()) / 3600000;
+		out.push({
+			mo: r.mo,
+			machine_id: r.machine_id,
+			sku: r.sku,
+			ordered_qty: Number(r.ordered_qty) || 0,
+			finishDate: r.finishDate,
+			hoursSinceFinish: hours,
+			severity: hours >= UNSCANNED_HEALTHY_HOURS ? 'overdue' : 'healthy',
+		});
+	}
+	out.sort((a, b) => b.hoursSinceFinish - a.hoursSinceFinish);
+	return out;
 }
 
 export interface NowMachineCard {

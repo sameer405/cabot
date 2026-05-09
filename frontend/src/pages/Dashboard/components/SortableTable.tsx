@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Box, Stack, Typography, ButtonBase } from '@mui/material';
-import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from 'lucide-react';
 import { colors, radii } from '../styles';
 
 export interface SortableColumn<T> {
@@ -23,6 +23,9 @@ interface Props<T> {
 	emptyMessage?: string;
 	maxHeight?: number | string;
 	highlightRow?: (row: T, idx: number) => boolean;
+	// When provided, each row gets an expander chevron in a leading column.
+	// Returning null/undefined hides the chevron for that row.
+	getExpandedContent?: (row: T) => React.ReactNode | null | undefined;
 }
 
 function SortableTable<T>({
@@ -35,8 +38,12 @@ function SortableTable<T>({
 	emptyMessage = 'No rows.',
 	maxHeight,
 	highlightRow,
+	getExpandedContent,
 }: Props<T>) {
 	const [sort, setSort] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(defaultSort ?? null);
+	const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+	const expandable = !!getExpandedContent;
+	const totalCols = columns.length + (expandable ? 1 : 0);
 
 	const sortedRows = useMemo(() => {
 		if (!sort) return rows;
@@ -81,6 +88,18 @@ function SortableTable<T>({
 				>
 					<Box component='thead' sx={{ position: 'sticky', top: 0, zIndex: 1 }}>
 						<Box component='tr'>
+							{expandable ? (
+								<Box
+									component='th'
+									sx={{
+										width: 36,
+										px: 0.5,
+										py: 1,
+										bgcolor: colors.bgDeep,
+										borderBottom: `1px solid ${colors.border}`,
+									}}
+								/>
+							) : null}
 							{columns.map((col) => {
 								const sortable = !!col.sortValue;
 								const isActive = sort?.key === col.key;
@@ -145,7 +164,7 @@ function SortableTable<T>({
 							<Box component='tr'>
 								<Box
 									component='td'
-									colSpan={columns.length}
+									colSpan={totalCols}
 									sx={{
 										p: 4,
 										textAlign: 'center',
@@ -161,43 +180,123 @@ function SortableTable<T>({
 								const id = getRowId(row);
 								const selected = selectedId === id;
 								const highlight = highlightRow?.(row, idx) ?? false;
+								const expandedContent = expandable ? getExpandedContent!(row) : null;
+								const canExpand = expandable && expandedContent != null;
+								const isOpen = canExpand && expanded.has(id);
+								const rowClickable = !!onSelect || canExpand;
+								const handleRowClick = () => {
+									if (onSelect) onSelect(row);
+									else if (canExpand) {
+										setExpanded((prev) => {
+											const next = new Set(prev);
+											if (next.has(id)) next.delete(id);
+											else next.add(id);
+											return next;
+										});
+									}
+								};
 								return (
-									<Box
-										key={id}
-										component='tr'
-										onClick={() => onSelect?.(row)}
-										sx={{
-											cursor: onSelect ? 'pointer' : 'default',
-											bgcolor: selected
-												? 'rgba(10,10,10,0.04)'
-												: highlight
-													? 'rgba(239,68,68,0.04)'
-													: 'transparent',
-											transition: 'background-color 120ms ease',
-											'&:hover': onSelect
-												? { bgcolor: selected ? 'rgba(10,10,10,0.06)' : 'rgba(10,10,10,0.025)' }
-												: undefined,
-										}}
-									>
-										{columns.map((col) => (
-											<Box
-												key={col.key}
-												component='td'
-												sx={{
-													textAlign: col.align ?? 'left',
-													px: 1.5,
-													py: 1.1,
-													borderBottom: `1px solid ${colors.border}`,
-													color: colors.text,
-													fontFamily: col.mono ? 'JetBrains Mono, monospace' : 'inherit',
-													fontVariantNumeric: 'tabular-nums',
-													verticalAlign: 'middle',
-												}}
-											>
-												{col.render(row, idx)}
+									<React.Fragment key={id}>
+										<Box
+											component='tr'
+											onClick={rowClickable ? handleRowClick : undefined}
+											sx={{
+												cursor: rowClickable ? 'pointer' : 'default',
+												bgcolor: selected
+													? 'rgba(10,10,10,0.04)'
+													: isOpen
+														? 'rgba(10,10,10,0.025)'
+														: highlight
+															? 'rgba(239,68,68,0.04)'
+															: 'transparent',
+												transition: 'background-color 120ms ease',
+												'&:hover': rowClickable
+													? {
+															bgcolor: selected
+																? 'rgba(10,10,10,0.06)'
+																: 'rgba(10,10,10,0.035)',
+														}
+													: undefined,
+											}}
+										>
+											{expandable ? (
+												<Box
+													component='td'
+													sx={{
+														width: 36,
+														px: 0.5,
+														py: 1.1,
+														borderBottom: isOpen
+															? 'none'
+															: `1px solid ${colors.border}`,
+														textAlign: 'center',
+														verticalAlign: 'middle',
+													}}
+												>
+													{canExpand ? (
+														<ButtonBase
+															onClick={(e) => {
+																e.stopPropagation();
+																setExpanded((prev) => {
+																	const next = new Set(prev);
+																	if (next.has(id)) next.delete(id);
+																	else next.add(id);
+																	return next;
+																});
+															}}
+															sx={{
+																width: 22,
+																height: 22,
+																borderRadius: `${radii.sm}px`,
+																color: colors.textMuted,
+																transition: 'transform 150ms ease, background-color 120ms ease',
+																transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)',
+																'&:hover': { bgcolor: 'rgba(10,10,10,0.06)', color: colors.text },
+															}}
+															aria-label={isOpen ? 'Collapse row' : 'Expand row'}
+														>
+															<ChevronRight size={14} strokeWidth={2.4} />
+														</ButtonBase>
+													) : null}
+												</Box>
+											) : null}
+											{columns.map((col) => (
+												<Box
+													key={col.key}
+													component='td'
+													sx={{
+														textAlign: col.align ?? 'left',
+														px: 1.5,
+														py: 1.1,
+														borderBottom: isOpen
+															? 'none'
+															: `1px solid ${colors.border}`,
+														color: colors.text,
+														fontFamily: col.mono ? 'JetBrains Mono, monospace' : 'inherit',
+														fontVariantNumeric: 'tabular-nums',
+														verticalAlign: 'middle',
+													}}
+												>
+													{col.render(row, idx)}
+												</Box>
+											))}
+										</Box>
+										{isOpen ? (
+											<Box component='tr'>
+												<Box
+													component='td'
+													colSpan={totalCols}
+													sx={{
+														p: 0,
+														borderBottom: `1px solid ${colors.border}`,
+														bgcolor: colors.bgDeep,
+													}}
+												>
+													<Box sx={{ px: 2, py: 1.5 }}>{expandedContent}</Box>
+												</Box>
 											</Box>
-										))}
-									</Box>
+										) : null}
+									</React.Fragment>
 								);
 							})
 						)}

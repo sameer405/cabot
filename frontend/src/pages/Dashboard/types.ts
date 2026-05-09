@@ -62,6 +62,14 @@ export interface FinishedMoRow {
 	original_start_time: string;
 	original_finish_time: string;
 	finishDate: Date | null;
+	// Joined from df_scanned_records.csv; defaults to false when no record exists.
+	isScanned: boolean;
+}
+
+export interface ScannedRecordRow {
+	mo: string;
+	original_finish_time: string;
+	is_scanned: number;
 }
 
 export interface StartedMoRow {

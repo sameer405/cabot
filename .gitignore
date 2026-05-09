@@ -28,3 +28,7 @@ venv/
 # Private notes (do not share)
 CLAUDE.md
 docs/
+.claude/
+**/session-log/
+**/known-issues.md
+**/lesson_learned*.md

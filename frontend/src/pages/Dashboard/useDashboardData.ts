@@ -7,6 +7,7 @@ import {
 	MachineRow,
 	MachineStatusRow,
 	RemainingCapacityRow,
+	ScannedRecordRow,
 	ScheduleRow,
 	StartedMoRow,
 } from './types';
@@ -41,14 +42,22 @@ export function useDashboardData(site: DashboardSite) {
 		queryFn: async () => {
 			const base = publicUrl(`dashboard_data/${site}`);
 
-			const [machinesRaw, remainingRaw, scheduleRaw, finishedRaw, startedRaw, statusRaw] = await Promise.all([
-				fetchCsv<MachineRow>(`${base}/df_machine.csv`),
-				fetchCsv<RemainingCapacityRow>(`${base}/df_remaining_capacity.csv`),
-				fetchCsv<Record<string, unknown>>(`${base}/df_schedule_final.csv`),
-				fetchCsv<Record<string, unknown>>(`${base}/df_finished_mo.csv`),
-				fetchCsv<Record<string, unknown>>(`${base}/df_started_mo.csv`),
-				fetchCsv<MachineStatusRow>(`${base}/machine_status.csv`),
-			]);
+			const [machinesRaw, remainingRaw, scheduleRaw, finishedRaw, startedRaw, statusRaw, scannedRaw] =
+				await Promise.all([
+					fetchCsv<MachineRow>(`${base}/df_machine.csv`),
+					fetchCsv<RemainingCapacityRow>(`${base}/df_remaining_capacity.csv`),
+					fetchCsv<Record<string, unknown>>(`${base}/df_schedule_final.csv`),
+					fetchCsv<Record<string, unknown>>(`${base}/df_finished_mo.csv`),
+					fetchCsv<Record<string, unknown>>(`${base}/df_started_mo.csv`),
+					fetchCsv<MachineStatusRow>(`${base}/machine_status.csv`),
+					fetchCsv<ScannedRecordRow>(`${base}/df_scanned_records.csv`),
+				]);
+
+			const scannedByMo = new Map<string, boolean>();
+			for (const r of scannedRaw) {
+				if (r?.mo == null) continue;
+				scannedByMo.set(String(r.mo), Number(r.is_scanned) === 1);
+			}
 
 			const schedule: ScheduleRow[] = scheduleRaw.map((r) => {
 				const start = toDate(r.start_time);
@@ -62,12 +71,16 @@ export function useDashboardData(site: DashboardSite) {
 				};
 			});
 
-			const finishedMos: FinishedMoRow[] = finishedRaw.map((r) => ({
-				...(r as unknown as FinishedMoRow),
-				mo: String(r.mo ?? ''),
-				machine_id: String(r.machine_id ?? ''),
-				finishDate: toDate(r.original_finish_time),
-			}));
+			const finishedMos: FinishedMoRow[] = finishedRaw.map((r) => {
+				const mo = String(r.mo ?? '');
+				return {
+					...(r as unknown as FinishedMoRow),
+					mo,
+					machine_id: String(r.machine_id ?? ''),
+					finishDate: toDate(r.original_finish_time),
+					isScanned: scannedByMo.get(mo) ?? false,
+				};
+			});
 
 			const startedMos: StartedMoRow[] = startedRaw.map((r) => ({
 				...(r as unknown as StartedMoRow),
