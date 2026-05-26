@@ -118,6 +118,14 @@ export const COMPONENT_VIEW_DATASETS = {
 // Scenario ID used across the application
 export const DEFAULT_SCENARIO_ID = 'e3f9fde8-4093-4ac2-ab9b-6763250e70c3';
 
+// Overview page datasets — Overview page is unrouted dead code in this branch
+// (it stays only because useCapacity/useOrders are kept around). Empty entity IDs
+// are intentional: if the page is ever re-enabled, replace these with real IDs.
+export const OVERVIEW_DATASETS = {
+	CAPACITY: { entityId: '', name: 'Capacity', description: '' },
+	ORDERS: { entityId: '', name: 'Orders', description: '' },
+};
+
 // ────────────────────────────────────────────────────────────────────────────
 // Multi-user planner identity
 // ────────────────────────────────────────────────────────────────────────────

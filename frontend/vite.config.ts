@@ -63,7 +63,9 @@ function fileProxyPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), fileProxyPlugin()],
-  base: './',
+  // The slug below is rewritten by deploy-frontend.sh on every deploy.
+  // Local dev (`yarn dev`) falls back to BASE_PATH env or this last-deployed slug.
+  base: process.env.BASE_PATH ?? '/dataapps/3ab82a96-dd4c-4d7e-b11e-d2c43da784fe',
   server: {
     host: '0.0.0.0',
     hmr: false,
