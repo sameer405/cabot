@@ -18,7 +18,7 @@ import ArrowForwardIosSharpIcon from '@mui/icons-material/ArrowForwardIosSharp';
 import MuiAccordion, { AccordionProps } from '@mui/material/Accordion';
 import MuiAccordionSummary, { AccordionSummaryProps, accordionSummaryClasses } from '@mui/material/AccordionSummary';
 import MuiAccordionDetails from '@mui/material/AccordionDetails';
-import { ChevronRight, ChevronLeft, ChevronDown, Filter, Search } from 'lucide-react';
+import { ChevronRight, ChevronLeft, Filter, Search } from 'lucide-react';
 import { List, RowComponentProps, useListRef } from 'react-window';
 import { QueueMO, QueueFilter, Machine } from '../types';
 import { getPriorityColor, getPriorityLabel, getSKUColor, getBorderColor } from '../utils';
@@ -170,7 +170,7 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 	const [scrollableHeight, setScrollableHeight] = React.useState<number>(0);
 	const listRef = useListRef(null);
 	const [draggingMOId, setDraggingMOId] = React.useState<string | null>(null);
-	const [actionsAnchorEl, setActionsAnchorEl] = React.useState<HTMLElement | null>(null);
+	const [contextMenu, setContextMenu] = React.useState<{ x: number; y: number } | null>(null);
 
 	// Format date function for tooltip
 	const formatDate = React.useCallback((date: Date): string => {
@@ -235,12 +235,8 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 		setUnscheduledExpanded(isExpanded);
 	};
 
-	const handleActionsMenuOpen = (event: React.MouseEvent<HTMLButtonElement>) => {
-		setActionsAnchorEl(event.currentTarget);
-	};
-
-	const handleActionsMenuClose = () => {
-		setActionsAnchorEl(null);
+	const handleContextMenuClose = () => {
+		setContextMenu(null);
 	};
 
 	// Check if any filters are applied
@@ -355,6 +351,17 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 						}
 					}}
 					onClick={(e) => e.stopPropagation()}
+					onContextMenu={(e) => {
+						if (!shuffleMode) return;
+						e.preventDefault();
+						e.stopPropagation();
+						if (!isSelected) {
+							onQueueMOCheckboxToggle(mo.id, true, {
+								orderedVisibleIds: filteredQueue.map((item) => item.id),
+							});
+						}
+						setContextMenu({ x: e.clientX, y: e.clientY });
+					}}
 					className={`p-3 border rounded-lg ${
 						highlightedMOId instanceof Set
 							? highlightedMOId.has(mo.id)
@@ -454,7 +461,7 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 								>
 									{legacyId || ''}
 								</div>
-								{/* Item Number (SKU) */}
+								{/* Item Number (SKU) — appends program number when present */}
 								<div
 									className='text-sm text-gray-600 truncate'
 									style={{
@@ -463,9 +470,9 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 										textOverflow: 'ellipsis',
 										whiteSpace: 'nowrap',
 									}}
-									title={mo.sku}
+									title={mo.originalProgram ? `${mo.sku}-${mo.originalProgram}` : mo.sku}
 								>
-									{mo.sku}
+									{mo.originalProgram ? `${mo.sku}-${mo.originalProgram}` : mo.sku}
 								</div>
 								{/* MO Month */}
 								<div
@@ -600,6 +607,7 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 							}}
 						>
 							<AccordionSummary
+								component='div'
 								aria-controls='unscheduled-mos-content'
 								id='unscheduled-mos-header'
 								sx={{
@@ -647,51 +655,6 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 													onConfirm={onAppendToMachine}
 													disabled={!shuffleMode}
 												/>
-												<Button
-													variant='contained'
-													size='small'
-													onClick={handleActionsMenuOpen}
-													disabled={isAbandonPending}
-													aria-label='More actions'
-													sx={{
-														minWidth: 'auto',
-														px: 0.75,
-														height: 36,
-														// borderRadius: 0,
-														bgcolor: '#15803d',
-														borderLeft: '1px solid rgba(255,255,255,0.35)',
-														'&:hover': {
-															bgcolor: '#166534',
-														},
-													}}
-												>
-													<ChevronDown size={13} />
-												</Button>
-												<Menu
-													anchorEl={actionsAnchorEl}
-													open={Boolean(actionsAnchorEl)}
-													onClose={handleActionsMenuClose}
-													anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-													sx={{
-														'& .MuiPaper-root': {
-															backgroundColor: '#fff',
-														},
-													}}
-													transformOrigin={{ vertical: 'top', horizontal: 'left' }}
-												>
-													<MenuItem
-														onClick={() => {
-															handleActionsMenuClose();
-															onAbandonSelected();
-														}}
-														disabled={isAbandonPending}
-														sx={{
-															color: 'error.main',
-														}}
-													>
-														Abandon MO(s)
-													</MenuItem>
-												</Menu>
 											</Box>
 										)}
 									</Box>
@@ -859,19 +822,39 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 						</Accordion>
 					</Box>
 				</Box>
+				{/* Right-click context menu for queue MO cards */}
+				<Menu
+					open={Boolean(contextMenu)}
+					onClose={handleContextMenuClose}
+					anchorReference='anchorPosition'
+					anchorPosition={contextMenu ? { top: contextMenu.y, left: contextMenu.x } : undefined}
+					sx={{ '& .MuiPaper-root': { backgroundColor: '#fff' } }}
+				>
+					<MenuItem
+						onClick={() => {
+							handleContextMenuClose();
+							onAbandonSelected();
+						}}
+						disabled={isAbandonPending}
+						sx={{ color: 'error.main' }}
+					>
+						Abandon{' '}
+						{selectedQueueMOs.size > 1
+							? `${selectedQueueMOs.size} MOs`
+							: 'MO'}
+					</MenuItem>
+				</Menu>
 				<FilterModal
 					open={filterModalOpen}
 					anchorEl={filterAnchorEl}
 					onClose={() => {
 						setFilterModalOpen(false);
-						setFilterAnchorEl(null);
 					}}
 					onApply={(search: string, filter: QueueFilter, machines: string[]) => {
 						onSearchChange(search);
 						onFilterChange(filter);
 						onMachinesChange(machines);
 						setFilterModalOpen(false);
-						setFilterAnchorEl(null);
 					}}
 					queueSearch={queueSearch}
 					queueFilter={queueFilter}

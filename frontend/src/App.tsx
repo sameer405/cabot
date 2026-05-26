@@ -3,17 +3,32 @@ import { usePostHog } from 'posthog-js/react';
 import { MemoryRouter, Route, Routes, Navigate } from 'react-router-dom';
 import { Stack, useTheme } from '@mui/material';
 import NavigationBar from './components/widgets/NavigationBar';
+import IdentityModal from './components/identity/IdentityModal';
 import './styles/styles.css';
 import { IDataAppDetails } from './hooks/useDataAppBySlug';
 import _ from 'lodash';
 import { ProtheusDataProvider } from './store/ProtheusDataContext';
 import { ToastProvider } from './store/ToastContext';
 import Spinner from './components/widgets/Spinner';
+import usePlannerIdentity from './hooks/usePlannerIdentity';
 import { ScheduleSite, scheduleSitePath, getPersistedScheduleSite } from './utils/scheduleLocation';
 
 // Lazy load pages for code splitting
 const CHMScheduleApp = lazy(() => import('./pages/CHMScheduleApp/CHMScheduleApp'));
-const DashboardPage = lazy(() => import('./pages/Dashboard/DashboardPage'));
+
+// Renders the global identity modal — shown forced-open on first launch and
+// re-openable from the Toolbar Switch button.
+const IdentityModalHost: React.FC = () => {
+	const { identity, isModalOpen, setIdentity, closeModal } = usePlannerIdentity();
+	return (
+		<IdentityModal
+			open={isModalOpen}
+			currentIdentity={identity}
+			onSelect={setIdentity}
+			onClose={closeModal}
+		/>
+	);
+};
 
 // Decode JWT token payload to get tenantId
 function decodeJWT(token: string) {
@@ -99,6 +114,7 @@ const App: React.FC<{ data: IDataAppDetails }> = () => {
 	return (
 		<ProtheusDataProvider>
 			<ToastProvider>
+				<IdentityModalHost />
 				<MemoryRouter
 					initialEntries={[scheduleSitePath(getPersistedScheduleSite())]}
 					future={{
@@ -133,15 +149,13 @@ const App: React.FC<{ data: IDataAppDetails }> = () => {
 									}
 								/>
 
-								<Route path='/dashboard/*' element={<DashboardPage />} />
-
 								<Route
 									path='/askai'
 									element={
 										<div style={{ backgroundColor: '#f5f5f5', height: 'calc(100vh - 75px)' }}>
 											<iframe
 												src={
-													'https://app.rapidcanvas.ai/dataapps/e8e6359c-4ff1-406f-9b53-efaa159d4e78/?dlId=Untitled%20DataApp%201'
+													'https://app.rapidcanvas.ai/dataapps/2a70ce71-8438-4a03-a645-d43cafc1b1bb/?dlId=CabotAskAIChatBot2'
 												}
 												title='RapidCanvas DataApp'
 												style={{ width: '100%', height: '100%', border: 0 }}

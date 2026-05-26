@@ -2,11 +2,9 @@ import { Machine, ScheduledMO, QueueMO } from './types';
 
 // Utility functions to extract machine hierarchy attributes
 export const getMachineSeries = (machineId: string): string => {
-	// Extract series from machine ID (e.g., "A006" -> "A00s", "B001" -> "B00s")
 	const match = machineId.match(/^([A-Z])(\d+)/);
 	if (match) {
-		const letter = match[1];
-		return `${letter}00s`;
+		return `${match[1]}${match[2][0]}`;
 	}
 	return 'Unknown';
 };
@@ -409,6 +407,11 @@ export const transformPredictionData = (
 			(item as Record<string, any>).scheduleLogic ||
 			(item as Record<string, any>)['schedule_logic'] ||
 			'';
+		const rawCompletedPairs = (item as Record<string, any>).completed_pairs;
+		const completedPairs =
+			rawCompletedPairs !== undefined && rawCompletedPairs !== '' && rawCompletedPairs !== null
+				? Number(rawCompletedPairs)
+				: undefined;
 
 		// Create or update machine
 		const finalMachineId = machineId || 'UNKNOWN';
@@ -450,8 +453,8 @@ export const transformPredictionData = (
 		const originalMo = moValue ? String(moValue) : moProposal ? String(moProposal) : String(index + 1);
 		// Use actual SKU value from data
 		const originalSku = itemSku;
-		// Get program field from CSV
-		const originalProgram = item.program || '';
+		// Get program field from CSV; strip trailing decimal (e.g. "142726.0" → "142726")
+		const originalProgram = String(item.program || '').trim().replace(/\.0+$/, '');
 		const originalConfigId = machineConfig; // Preserve full config_id
 		// Get seq field from CSV
 		const originalSeq = Number(item.seq) || index + 1;
@@ -528,6 +531,7 @@ export const transformPredictionData = (
 				durationMinutesTotal: durationMinutesTotal, // Preserve total duration
 				originalCsvRow: item as Record<string, any>, // Store entire original CSV row to preserve all columns
 				printed,
+				completedPairs,
 			});
 		} else {
 			// Queue MO
@@ -583,7 +587,7 @@ export const transformUnscheduledMos = (csvData: any[]): QueueMO[] => {
 		// Store original values to preserve them when saving
 		const originalMo = mo ? String(mo).trim() : '';
 		const originalProductFamily = String(productFamily || '').trim();
-		const originalProgram = String(program || '').trim();
+		const originalProgram = String(program || '').trim().replace(/\.0+$/, '');
 		const originalRunTime = runTime ? Number(runTime) : 0;
 		const originalLegacyId = legacyId ? String(legacyId).trim() : '';
 
@@ -926,6 +930,7 @@ export interface ScheduleCSVRow {
 	duration_minutes_total: string | number;
 	day_of_week: string;
 	product_family: string;
+	completed_pairs?: string | number; // Added by Fuge's machine-sync backend; optional until available
 }
 
 /**
@@ -962,8 +967,11 @@ export const csvDataToScheduledMOs = (
 		const machineSet = String((row as Record<string, any>).set || row.set_id || '').trim();
 		const eventStatus = String(row.event_status || 'scheduled').trim();
 		const eventType = String(row.event_type || '').trim();
-		const program = String(row.program || '').trim();
+		const program = String(row.program || '').trim().replace(/\.0+$/, '');
 		const seq = Number(row.seq) || index + 1;
+		const rawCp = row.completed_pairs;
+		const completedPairs =
+			rawCp !== undefined && rawCp !== '' && rawCp !== null ? Number(rawCp) : undefined;
 
 		// Store original values to preserve them when saving
 		const originalMo = mo || String(index + 1);
@@ -1061,6 +1069,7 @@ export const csvDataToScheduledMOs = (
 			originalProgram: originalProgram, // Preserve original program
 			originalConfigId: originalConfigId, // Preserve full config_id
 			durationMinutesTotal: durationMinutesTotal, // Preserve total duration for the MO
+			completedPairs,
 		});
 	});
 
@@ -1156,6 +1165,10 @@ export const scheduledMOsToCsvData = (scheduledMOs: ScheduledMO[], machines: Mac
 		csvRow.day_of_week = getDayOfWeek(mo.startTime);
 		csvRow.product_family = mo.style || ''; // Use style as product_family
 		csvRow.schedule_logic = mo.schedule_logic || ''; // Include schedule_logic
+		// Preserve completed_pairs read-only from machine sync (do not recalculate)
+		if (mo.completedPairs !== undefined) {
+			csvRow.completed_pairs = mo.completedPairs;
+		}
 
 		return csvRow as ScheduleCSVRow;
 	});

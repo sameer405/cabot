@@ -10,15 +10,10 @@ const withToken = (Component: React.JSXElementConstructor<PropsWithChildren>): R
 		if (token) {
 			api.init(token);
 			return <Component {...props} />;
+		} else {
+			redirectToLogin();
+			return null;
 		}
-
-		// Local dev bypass: no token → just render so the dashboard can be previewed.
-		if (import.meta.env.DEV) {
-			return <Component {...props} />;
-		}
-
-		redirectToLogin();
-		return null;
 	};
 
 	return Providers;

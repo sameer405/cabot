@@ -6,7 +6,9 @@ import { DataappAskAIConfig } from '@rapidcanvas/rc-api-core';
 
 const QUERY_KEY_DATAAPP_BY_SLUG = 'query-key-dataapp-by-slug';
 
-export type ProjectIdMappingKey = 'waterburyNormal' | 'waterburyPrimary' | 'northfieldNormal' | 'northfieldPrimary';
+export type ProjectIdMappingKey =
+	| 'northfieldStep1' | 'northfieldStep2' | 'northfieldStep3' | 'northfieldStep4'
+	| 'waterburyStep1'  | 'waterburyStep2'  | 'waterburyStep3'  | 'waterburyStep4';
 export type ProjectIdMapping = Record<ProjectIdMappingKey, string>;
 
 export interface IDataAppDetails {
@@ -36,26 +38,6 @@ export const useDataAppBySlug = (): UseQueryResult<IDataAppDetails, unknown> => 
 		queryFn: async () => {
 			const slug = getSlug();
 
-			// Local dev bypass: skip the slug fetch and return a stub so the app can render.
-			if (import.meta.env.DEV && !localStorage.getItem('token')) {
-				return {
-					projectId: '',
-					scenarioId: '',
-					runProjectName: '',
-					predictionServiceName: '',
-					newAskAIFlow: false,
-					dataAppId: '',
-					askAIConfig: {} as DataappAskAIConfig,
-					entityName: '',
-					projectIdMapping: {
-						waterburyNormal: '',
-						waterburyPrimary: '',
-						northfieldNormal: '',
-						northfieldPrimary: '',
-					},
-				} as IDataAppDetails;
-			}
-
 			if (!slug) {
 				throw 'slug is absent';
 			}
@@ -79,10 +61,14 @@ export const useDataAppBySlug = (): UseQueryResult<IDataAppDetails, unknown> => 
 				remainingCapacityPath: data.metadata?.capacity_path,
 				ps: data.metadata?.ps,
 				projectIdMapping: {
-					waterburyNormal: data.metadata?.waterbury_normal!,
-					waterburyPrimary: data.metadata?.waterbury_primary!,
-					northfieldNormal: data.metadata?.northfield_normal!,
-					northfieldPrimary: data.metadata?.northfield_primary!,
+					northfieldStep1: data.metadata?.northfield_step1!,
+					northfieldStep2: data.metadata?.northfield_step2!,
+					northfieldStep3: data.metadata?.northfield_step3!,
+					northfieldStep4: data.metadata?.northfield_step4!,
+					waterburyStep1:  data.metadata?.waterbury_step1!,
+					waterburyStep2:  data.metadata?.waterbury_step2!,
+					waterburyStep3:  data.metadata?.waterbury_step3!,
+					waterburyStep4:  data.metadata?.waterbury_step4!,
 				},
 			};
 		},

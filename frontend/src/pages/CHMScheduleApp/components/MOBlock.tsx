@@ -260,7 +260,7 @@ const MOBlock: React.FC<MOBlockProps> = ({
 							>
 								{moNumber}
 							</div>
-							{/* QTY */}
+							{/* Pairs progress: completed/total */}
 							<div
 								className='opacity-95 truncate'
 								style={{
@@ -270,9 +270,15 @@ const MOBlock: React.FC<MOBlockProps> = ({
 									textOverflow: 'ellipsis',
 									whiteSpace: 'nowrap',
 								}}
-								title={`QTY: ${mo.quantity}`}
+								title={
+									mo.completedPairs !== undefined
+										? `Completed: ${mo.completedPairs} / Total: ${mo.quantity}`
+										: `Total: ${mo.quantity}`
+								}
 							>
-								QTY: {mo.quantity}
+								{mo.completedPairs !== undefined
+									? `${mo.completedPairs}/${mo.quantity}`
+									: `—/${mo.quantity}`}
 							</div>
 							{/* Legacy ID - Always render to maintain spacing */}
 							<div
@@ -289,7 +295,7 @@ const MOBlock: React.FC<MOBlockProps> = ({
 							>
 								{legacyId || ''}
 							</div>
-							{/* Item Number (SKU) */}
+							{/* Item Number (SKU) — appends program number when present */}
 							<div
 								className='opacity-90 truncate'
 								style={{
@@ -299,9 +305,9 @@ const MOBlock: React.FC<MOBlockProps> = ({
 									textOverflow: 'ellipsis',
 									whiteSpace: 'nowrap',
 								}}
-								title={mo.sku}
+								title={mo.originalProgram ? `${mo.sku}-${mo.originalProgram}` : mo.sku}
 							>
-								{mo.sku}
+								{mo.originalProgram ? `${mo.sku}-${mo.originalProgram}` : mo.sku}
 							</div>
 							{/* MO Month */}
 							<div

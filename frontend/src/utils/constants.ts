@@ -18,10 +18,6 @@ export const HEADER_TABS = [
 		linkTo: ScheduleSite.Waterbury,
 	},
 	{
-		name: 'Dashboard',
-		linkTo: 'dashboard',
-	},
-	{
 		name: 'Ask AI',
 		linkTo: 'askai',
 	},
@@ -121,3 +117,34 @@ export const COMPONENT_VIEW_DATASETS = {
 
 // Scenario ID used across the application
 export const DEFAULT_SCENARIO_ID = 'e3f9fde8-4093-4ac2-ab9b-6763250e70c3';
+
+// ────────────────────────────────────────────────────────────────────────────
+// Multi-user planner identity
+// ────────────────────────────────────────────────────────────────────────────
+//
+// Three planner identities — selected once on app start, persisted in
+// localStorage, and used to (a) restrict drag/drop in Edit Mode, (b) namespace
+// the saved edited draft, and (c) drive the machine_id_list sent on Finalize.
+//
+// NOT a security boundary — see docs/multi_user_edit_plan_20260526.md §9.5.
+
+export type PlannerIdentity = 'kari' | 'mark' | 'other';
+
+export const PLANNER_IDENTITY_STORAGE_KEY = 'cabot.chm.plannerIdentity';
+
+export const PLANNER_IDENTITY_LABEL: Record<PlannerIdentity, string> = {
+	kari: 'Kari',
+	mark: 'Mark',
+	other: 'Other',
+};
+
+// NFLD machine ownership by machine_id prefix.
+// Initial defaults: Kari owns A–C, Mark owns D–Z.
+// To change ownership, update these regexes only — the rest of the app reads them.
+export const NFLD_PLANNER_PREFIX: Record<'kari' | 'mark', RegExp> = {
+	kari: /^[A-C]/,
+	mark: /^[D-Z]/,
+};
+
+// Identities that may edit WTBY. Kari owns all of WTBY; Mark and Other are read-only.
+export const WTBY_EDITABLE_BY: readonly PlannerIdentity[] = ['kari'] as const;

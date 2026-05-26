@@ -2,15 +2,19 @@ import React, { useState, useEffect, useMemo, Suspense, useDeferredValue, useCal
 import { Box, Typography, Button, keyframes } from '@mui/material';
 import { DragDropContext, DragStart, DropResult, DragUpdate } from '@hello-pangea/dnd';
 import usePredictionResults, { QUERY_KEY_PREDICTION_RESULTS } from '../../hooks/usePredictionResults';
-import useUnscheduledMos from '../../hooks/useUnscheduledMos';
+import useUnscheduledMos, { QUERY_KEY_UNSCHEDULED_MOS } from '../../hooks/useUnscheduledMos';
 import useMachineRemainingCapacity from '../../hooks/useMachineRemainingCapacity';
 import useSaveSchedule from '../../hooks/useSaveSchedule';
-import useFinalizeSchedule from '../../hooks/useFinalizeSchedule';
+import useFinalizeSchedule, {
+	FinalizeConflictError,
+	type DuplicateMoDescriptor,
+} from '../../hooks/useFinalizeSchedule';
 import useResetSchedule from '../../hooks/useResetSchedule';
 import useAutoSchedule from '../../hooks/useAutoSchedule';
 import { AutoScheduleMode } from '../../hooks/useAutoSchedule';
 import useExportUnscheduledMos from '../../hooks/useExportUnscheduledMos';
 import useAbandonMos from '../../hooks/useAbandonMos';
+import usePlannerIdentity from '../../hooks/usePlannerIdentity';
 import { useQueryClient } from '@tanstack/react-query';
 import Spinner from '../../components/widgets/Spinner';
 import { useToast } from '../../store/ToastContext';
@@ -46,6 +50,7 @@ import MODetailsPanel from './components/MODetailsPanel';
 import FilterModal from './components/FilterModal';
 import MoveToUnscheduledDialog from './components/MoveToUnscheduledDialog';
 import AbandonMOsDialog from './components/AbandonMOsDialog';
+import ConflictModal from './components/ConflictModal';
 
 // Keyframes for animations
 const pulseAnimation = keyframes`
@@ -90,6 +95,20 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const autoScheduleMutation = useAutoSchedule();
 	const exportUnscheduledMosMutation = useExportUnscheduledMos();
 	const abandonMosMutation = useAbandonMos();
+
+	// Multi-user planner identity — gates drag/drop and edit actions per machine.
+	// When `location` is undefined (defensive — should not happen in real routes), all
+	// machines are treated as editable.
+	const { canEditMachine } = usePlannerIdentity();
+	// Conflict modal shown when Finalize is rejected by the backend (HTTP 409).
+	const [conflictModalState, setConflictModalState] = useState<{
+		open: boolean;
+		duplicates: DuplicateMoDescriptor[];
+	}>({ open: false, duplicates: [] });
+	const canEditMachineInSite = useCallback(
+		(machineId: string): boolean => (location ? canEditMachine(machineId, location) : true),
+		[canEditMachine, location],
+	);
 
 	// Transform unscheduled MOs data when it's available
 	const unscheduledMOs = useMemo(() => {
@@ -1234,6 +1253,13 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			setShuffleMode(false);
 			showToast('Schedule finalized successfully!', 'success');
 		} catch (error) {
+			// 409 from the backend means another planner already scheduled some of these
+			// MOs. Surface the duplicates in a modal so the user can resolve them by hand —
+			// the plan calls for zero auto-modification of the user's local edits (§5.10).
+			if (error instanceof FinalizeConflictError) {
+				setConflictModalState({ open: true, duplicates: error.duplicates });
+				return;
+			}
 			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 			showToast(`Failed to finalize schedule: ${errorMessage}`, 'error');
 		}
@@ -1250,13 +1276,13 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				},
 				{
 					onSuccess: () => {
-						const modeLabel = mode === 'primary' ? 'Primary' : 'Normal';
-						showToast(`${modeLabel} auto schedule completed`, 'success');
+						const stepLabel = mode === 'all' ? 'All Steps' : `Step ${mode.replace('step', '')}`;
+						showToast(`Auto-schedule ${stepLabel} completed`, 'success');
 					},
 					onError: (err) => {
 						const message = err instanceof Error ? err.message : 'Unknown error';
-						const modeLabel = mode === 'primary' ? 'Primary' : 'Normal';
-						showToast(`${modeLabel} auto schedule failed: ${message}`, 'error');
+						const stepLabel = mode === 'all' ? 'All Steps' : `Step ${mode.replace('step', '')}`;
+						showToast(`Auto-schedule ${stepLabel} failed: ${message}`, 'error');
 					},
 					onSettled: () => {
 						setAutoScheduleModeInFlight(null);
@@ -1266,14 +1292,6 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		},
 		[autoScheduleMutation, selectedLocations, showToast],
 	);
-
-	const handlePrimaryAutoSchedule = useCallback(() => {
-		handleAutoSchedule('primary');
-	}, [handleAutoSchedule]);
-
-	const handleNormalAutoSchedule = useCallback(() => {
-		handleAutoSchedule('normal');
-	}, [handleAutoSchedule]);
 
 	const handleUndo = () => {
 		const confirmed = window.confirm(
@@ -1386,8 +1404,17 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		setSelectedMOs(new Set());
 		setSelectedMO(null);
 		setSelectedQueueMOs(new Set());
+
+		// Multi-user: drop any cached schedule + queue data so we re-fetch the latest
+		// finalized state from artifacts. This ensures the caller starts editing from
+		// what the other planner most recently finalized, not from a stale snapshot.
+		await Promise.all([
+			queryClient.invalidateQueries({ queryKey: [QUERY_KEY_PREDICTION_RESULTS] }),
+			queryClient.invalidateQueries({ queryKey: [QUERY_KEY_UNSCHEDULED_MOS] }),
+		]);
+
 		setShuffleMode(!shuffleMode);
-	}, [shuffleMode]);
+	}, [shuffleMode, queryClient]);
 
 	// Handle proceed from unsaved changes dialog - toggle shuffle mode
 	const handleProceedExit = useCallback(() => {
@@ -2167,6 +2194,21 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				return;
 			}
 
+			// Multi-user gating: reject reorders if either endpoint is outside the caller's machine
+			// set. droppableId on the source/destination is the machine id (see GanttChart Droppable).
+			if (!canEditMachineInSite(source.droppableId) || !canEditMachineInSite(destination.droppableId)) {
+				if (originalMOs.length > 0) {
+					setScheduledMOs([...originalMOs]);
+				}
+				setDraggedMO(null);
+				setOriginalMOs([]);
+				showToast(
+					`Cannot move MOs across planner boundaries. Edit only your own machines.`,
+					'warning',
+				);
+				return;
+			}
+
 			// Get the dragged MO - use sorted arrays to match the index
 			const sourceMachineMOs = scheduledMOs
 				.filter((mo) => mo.machineId === source.droppableId)
@@ -2370,6 +2412,15 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 
 			// Clear queue drag state
 			setQueueDragPosition(null);
+
+			// Multi-user gating: reject drops on machines the current planner cannot edit.
+			if (!canEditMachineInSite(targetMachineId)) {
+				showToast(
+					`You don't manage machine ${targetMachineId}. Switch planner or ask the other planner to edit it.`,
+					'warning',
+				);
+				return;
+			}
 
 			const moId = e.dataTransfer.getData('moId');
 			const isScheduled = e.dataTransfer.getData('isScheduled') === 'true';
@@ -2856,8 +2907,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				isResetting={resetScheduleMutation.isPending}
 				isAutoScheduling={autoScheduleMutation.isPending}
 				autoScheduleModeInFlight={autoScheduleModeInFlight}
-				onAutoSchedulePrimary={handlePrimaryAutoSchedule}
-				onAutoScheduleNormal={handleNormalAutoSchedule}
+				onAutoSchedule={handleAutoSchedule}
 				isLoadingIntermediateSchedule={shuffleMode && isPending}
 				selectedLocations={selectedLocations}
 				onToggleLocation={toggleGlobalLocation}
@@ -2896,6 +2946,12 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				isPending={abandonMosMutation.isPending}
 				onCancel={handleCloseAbandonMOsDialog}
 				onConfirm={handleConfirmAbandonMOs}
+			/>
+
+			<ConflictModal
+				open={conflictModalState.open}
+				duplicates={conflictModalState.duplicates}
+				onClose={() => setConflictModalState({ open: false, duplicates: [] })}
 			/>
 
 			<div className='flex-1 flex overflow-hidden'>
@@ -2987,6 +3043,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 								shuffleMode={shuffleMode}
 								scrollToMOId={scrollToMOId}
 								scheduledScrollTrigger={scheduledScrollTrigger}
+								canEditMachineInSite={canEditMachineInSite}
 								onViewModeChange={handleViewModeChange}
 								onDrop={handleDrop}
 								onDragOver={handleDragOver}
@@ -3019,14 +3076,12 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				anchorEl={scheduledFilterAnchorEl}
 				onClose={() => {
 					setScheduledFilterModalOpen(false);
-					setScheduledFilterAnchorEl(null);
 				}}
 				onApply={(search: string, filter: QueueFilter, machines: string[]) => {
 					setScheduledSearch(search);
 					setScheduledFilter(filter);
 					setSelectedMachines(machines);
 					setScheduledFilterModalOpen(false);
-					setScheduledFilterAnchorEl(null);
 				}}
 				queueSearch={scheduledSearch}
 				queueFilter={scheduledFilter}
@@ -3034,6 +3089,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				filterOptions={filterOptions}
 				machines={machines}
 				title='Filter Scheduled MOs'
+				placement='bottom-end'
 				showRemainingCapacityFilter
 			/>
 		</div>

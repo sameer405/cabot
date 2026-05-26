@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Box, Typography, IconButton, Button, Popover, Slider, TextField, Autocomplete } from '@mui/material';
+import {
+	Box,
+	Typography,
+	IconButton,
+	Button,
+	Popper,
+	Paper,
+	ClickAwayListener,
+	Grow,
+	Slider,
+	TextField,
+	Autocomplete,
+} from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import { X, RotateCcw } from 'lucide-react';
 import { QueueFilter, Machine } from '../types';
@@ -27,6 +39,7 @@ interface FilterModalProps {
 	machines: Machine[];
 	title?: string;
 	showRemainingCapacityFilter?: boolean;
+	placement?: 'bottom-start' | 'bottom-end' | 'bottom';
 }
 
 const FilterModal: React.FC<FilterModalProps> = ({
@@ -40,6 +53,7 @@ const FilterModal: React.FC<FilterModalProps> = ({
 	machines,
 	title = 'Filter Options',
 	showRemainingCapacityFilter = false,
+	placement = 'bottom-start',
 }) => {
 	const theme = useTheme();
 	const [tempFilter, setTempFilter] = useState<QueueFilter>(queueFilter);
@@ -80,13 +94,11 @@ const FilterModal: React.FC<FilterModalProps> = ({
 	};
 
 	const handleApply = () => {
-		// Search is now handled outside the modal, so pass empty string
 		onApply('', tempFilter, tempSelectedMachines);
 		onClose();
 	};
 
 	const handleCancel = () => {
-		// Reset to original values (search is handled outside modal)
 		setTempFilter(queueFilter);
 		setTempSelectedMachines(selectedMachines);
 		onClose();
@@ -96,6 +108,10 @@ const FilterModal: React.FC<FilterModalProps> = ({
 		if (event.key === 'Enter') {
 			event.preventDefault();
 			handleApply();
+		}
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			handleCancel();
 		}
 	};
 
@@ -142,242 +158,293 @@ const FilterModal: React.FC<FilterModalProps> = ({
 				},
 			},
 		},
+		popper: {
+			// Disable preventOverflow so the dropdown stays anchored to the input
+			// instead of being pushed to the left edge when the panel is near the
+			// right side of the viewport.
+			modifiers: [
+				{ name: 'preventOverflow', enabled: false },
+				{ name: 'flip', enabled: false },
+			],
+		},
 	};
 
 	return (
-		<Popover
+		<Popper
 			open={open}
 			anchorEl={anchorEl}
-			onClose={handleCancel}
-			anchorOrigin={{
-				vertical: 'bottom',
-				horizontal: 'left',
-			}}
-			transformOrigin={{
-				vertical: 'top',
-				horizontal: 'left',
-			}}
-			PaperProps={{
-				onKeyDown: handleKeyDown,
-				sx: {
-					width: 400,
-					maxWidth: '90vw',
-					maxHeight: '90vh',
-					display: 'flex',
-					flexDirection: 'column',
-					overflow: 'hidden',
-					backgroundColor: 'white',
-				},
-			}}
+			placement={placement}
+			transition
+			sx={{ zIndex: 1300, pointerEvents: open ? 'auto' : 'none' }}
+			modifiers={[
+				{ name: 'offset', options: { offset: [0, 4] } },
+				// Don't reposition on scroll or resize events.
+				{ name: 'eventListeners', options: { scroll: false, resize: false } },
+				// Don't shift the panel to avoid viewport edges — the panel is fixed-
+				// width and popperjs's forceUpdate (called on every render) combined
+				// with preventOverflow causes left-shifts whenever chips are added to
+				// an Autocomplete input or a scrollbar appears/disappears.
+				{ name: 'preventOverflow', enabled: false },
+				{ name: 'flip', enabled: false },
+			]}
 		>
-			{/* Header */}
-			<div className='p-6 border-b border-gray-200 bg-white flex items-center justify-between'>
-				<h3 className='font-bold text-lg text-gray-900'>{title}</h3>
-				<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-					<Button
-						variant='outlined'
-						size='small'
-						startIcon={<RotateCcw size={16} />}
-						onClick={handleReset}
-						sx={{ minWidth: 'auto', whiteSpace: 'nowrap' }}
-					>
-						Reset
-					</Button>
-					<IconButton onClick={handleCancel} size='small' sx={{ color: 'text.secondary' }}>
-						<X size={20} />
-					</IconButton>
-				</Box>
-			</div>
-
-			{/* Content */}
-			<div className='p-6 overflow-y-auto flex-1'>
-				<Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-					{/* Machine Filters Section */}
-					<Typography
-						variant='caption'
+			{({ TransitionProps }) => (
+				<Grow {...TransitionProps} timeout={200}>
+					<Paper
+						elevation={8}
+						onKeyDown={handleKeyDown}
 						sx={{
-							color: 'text.secondary',
-							fontWeight: 600,
-							textTransform: 'uppercase',
-							letterSpacing: 0.5,
-							fontSize: '0.7rem',
-							mb: 0.5,
+							width: 400,
+							maxWidth: '90vw',
+							maxHeight: '90vh',
+							display: 'flex',
+							flexDirection: 'column',
+							overflow: 'hidden',
+							backgroundColor: 'white',
 						}}
 					>
-						Machine Filters
-					</Typography>
-
-					<Autocomplete
-						multiple
-						size='small'
-						options={filterOptions.machineSeries}
-						value={getFilterArray(tempFilter.machineSeries)}
-						onChange={(_event, value) => handleFilterChange('machineSeries', value)}
-						disableCloseOnSelect
-						slotProps={autocompleteSlotProps}
-						renderInput={(params) => <TextField {...params} label='Machine Series' />}
-						sx={baseAutocompleteSx}
-					/>
-
-					<Autocomplete
-						multiple
-						size='small'
-						options={machineOptions}
-						value={tempSelectedMachines}
-						onChange={(_event, value) => setTempSelectedMachines(value)}
-						disableCloseOnSelect
-						slotProps={autocompleteSlotProps}
-						getOptionLabel={(option) => machineLabelMap.get(option) || option}
-						renderInput={(params) => <TextField {...params} label='Machines' />}
-						sx={baseAutocompleteSx}
-					/>
-
-					<Autocomplete
-						multiple
-						size='small'
-						options={filterOptions.sets}
-						value={getFilterArray(tempFilter.set)}
-						onChange={(_event, value) => handleFilterChange('set', value)}
-						disableCloseOnSelect
-						slotProps={autocompleteSlotProps}
-						renderInput={(params) => <TextField {...params} label='Set' />}
-						sx={baseAutocompleteSx}
-					/>
-
-					<Autocomplete
-						multiple
-						size='small'
-						options={filterOptions.machineConfigs}
-						value={getFilterArray(tempFilter.machineConfig)}
-						onChange={(_event, value) => handleFilterChange('machineConfig', value)}
-						disableCloseOnSelect
-						slotProps={autocompleteSlotProps}
-						renderInput={(params) => <TextField {...params} label='Machine Config' />}
-						sx={baseAutocompleteSx}
-					/>
-
-					{/* SKU Filters Section */}
-					<Box
-						sx={{
-							mt: 1,
-							mb: 0.5,
-							pt: 1,
-							borderTop: 1,
-							borderColor: 'divider',
-						}}
-					>
-						<Typography
-							variant='caption'
-							sx={{
-								color: 'text.secondary',
-								fontWeight: 600,
-								textTransform: 'uppercase',
-								letterSpacing: 0.5,
-								fontSize: '0.7rem',
+						{/*
+						 * ClickAwayListener (default mouseEvent='onClick' in MUI v7) closes the
+						 * panel when clicking outside. The onClickAway guard prevents false
+						 * dismissals when clicking inside an Autocomplete dropdown portal.
+						 */}
+						<ClickAwayListener
+							onClickAway={(event) => {
+								if (
+									event.target instanceof Element &&
+									event.target.closest('.MuiAutocomplete-popper')
+								) {
+									return;
+								}
+								handleCancel();
 							}}
 						>
-							SKU Filters
-						</Typography>
-					</Box>
-
-					<Autocomplete
-						multiple
-						size='small'
-						options={filterOptions.styles}
-						value={getFilterArray(tempFilter.style)}
-						onChange={(_event, value) => handleFilterChange('style', value)}
-						disableCloseOnSelect
-						slotProps={autocompleteSlotProps}
-						renderInput={(params) => <TextField {...params} label='Style' />}
-						sx={baseAutocompleteSx}
-					/>
-
-					<Box sx={{ display: 'flex', gap: 1 }}>
-						<Autocomplete
-							multiple
-							size='small'
-							options={filterOptions.colors}
-							value={getFilterArray(tempFilter.color)}
-							onChange={(_event, value) => handleFilterChange('color', value)}
-							disableCloseOnSelect
-							slotProps={autocompleteSlotProps}
-							renderInput={(params) => <TextField {...params} label='Color' />}
-							sx={{ ...baseAutocompleteSx, flex: 1 }}
-						/>
-
-						<Autocomplete
-							multiple
-							size='small'
-							options={filterOptions.sizes}
-							value={getFilterArray(tempFilter.size)}
-							onChange={(_event, value) => handleFilterChange('size', value)}
-							disableCloseOnSelect
-							slotProps={autocompleteSlotProps}
-							renderInput={(params) => <TextField {...params} label='Size' />}
-							sx={{ ...baseAutocompleteSx, flex: 1 }}
-						/>
-					</Box>
-
-					<Autocomplete
-						multiple
-						size='small'
-						options={filterOptions.priorities}
-						value={getFilterArray(tempFilter.priority)}
-						onChange={(_event, value) => handleFilterChange('priority', value)}
-						disableCloseOnSelect
-						slotProps={autocompleteSlotProps}
-						getOptionLabel={(option) =>
-							option === '1' ? 'Priority' : option === '5' ? 'Non-Priority' : option
-						}
-						renderInput={(params) => <TextField {...params} label='Priority' />}
-						sx={baseAutocompleteSx}
-					/>
-
-					{showRemainingCapacityFilter && (
-						<Box>
-							<Typography
-								variant='caption'
-								sx={{
-									color: 'text.secondary',
-									fontWeight: 600,
-									textTransform: 'uppercase',
-									letterSpacing: 0.5,
-									fontSize: '0.7rem',
-									display: 'block',
-									mb: 1,
+							<div
+								style={{
+									display: 'flex',
+									flexDirection: 'column',
+									flex: 1,
+									minHeight: 0,
+									overflow: 'hidden',
 								}}
 							>
-								Remaining Machine Capacity &gt;= {tempFilter.remainingCapacityMin}%
-							</Typography>
-							<Slider
-								value={tempFilter.remainingCapacityMin}
-								onChange={(_event, value) =>
-									setTempFilter({
-										...tempFilter,
-										remainingCapacityMin: Array.isArray(value) ? value[0] : value,
-									})
-								}
-								min={0}
-								max={100}
-								step={1}
-								valueLabelDisplay='auto'
-								valueLabelFormat={(value) => `${value}%`}
-							/>
-						</Box>
-					)}
-				</Box>
-			</div>
+								{/* Header */}
+								<div className='p-6 border-b border-gray-200 bg-white flex items-center justify-between'>
+									<h3 className='font-bold text-lg text-gray-900'>{title}</h3>
+									<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+										<Button
+											variant='outlined'
+											size='small'
+											startIcon={<RotateCcw size={16} />}
+											onClick={handleReset}
+											sx={{ minWidth: 'auto', whiteSpace: 'nowrap' }}
+										>
+											Reset
+										</Button>
+										<IconButton onClick={handleCancel} size='small' sx={{ color: 'text.secondary' }}>
+											<X size={20} />
+										</IconButton>
+									</Box>
+								</div>
 
-			{/* Footer with Cancel and Apply buttons */}
-			<div className='p-4 border-t border-gray-200 flex justify-end gap-3'>
-				<Button onClick={handleCancel} variant='outlined' sx={{ minWidth: 100 }}>
-					Cancel
-				</Button>
-				<Button onClick={handleApply} variant='contained' sx={{ minWidth: 100, bgcolor: 'violet.600' }}>
-					Apply
-				</Button>
-			</div>
-		</Popover>
+								{/* Content */}
+								<div className='p-6 overflow-y-auto flex-1'>
+									<Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+										{/* Machine Filters Section */}
+										<Typography
+											variant='caption'
+											sx={{
+												color: 'text.secondary',
+												fontWeight: 600,
+												textTransform: 'uppercase',
+												letterSpacing: 0.5,
+												fontSize: '0.7rem',
+												mb: 0.5,
+											}}
+										>
+											Machine Filters
+										</Typography>
+
+										<Autocomplete
+											multiple
+											size='small'
+											options={filterOptions.machineSeries}
+											value={getFilterArray(tempFilter.machineSeries)}
+											onChange={(_event, value) => handleFilterChange('machineSeries', value)}
+											disableCloseOnSelect
+											slotProps={autocompleteSlotProps}
+											renderInput={(params) => <TextField {...params} label='Machine Series' />}
+											sx={baseAutocompleteSx}
+										/>
+
+										<Autocomplete
+											multiple
+											size='small'
+											options={machineOptions}
+											value={tempSelectedMachines}
+											onChange={(_event, value) => setTempSelectedMachines(value)}
+											disableCloseOnSelect
+											slotProps={autocompleteSlotProps}
+											getOptionLabel={(option) => machineLabelMap.get(option) || option}
+											renderInput={(params) => <TextField {...params} label='Machines' />}
+											sx={baseAutocompleteSx}
+										/>
+
+										<Autocomplete
+											multiple
+											size='small'
+											options={filterOptions.sets}
+											value={getFilterArray(tempFilter.set)}
+											onChange={(_event, value) => handleFilterChange('set', value)}
+											disableCloseOnSelect
+											slotProps={autocompleteSlotProps}
+											renderInput={(params) => <TextField {...params} label='Set' />}
+											sx={baseAutocompleteSx}
+										/>
+
+										<Autocomplete
+											multiple
+											size='small'
+											options={filterOptions.machineConfigs}
+											value={getFilterArray(tempFilter.machineConfig)}
+											onChange={(_event, value) => handleFilterChange('machineConfig', value)}
+											disableCloseOnSelect
+											slotProps={autocompleteSlotProps}
+											renderInput={(params) => <TextField {...params} label='Machine Config' />}
+											sx={baseAutocompleteSx}
+										/>
+
+										{/* SKU Filters Section */}
+										<Box
+											sx={{
+												mt: 1,
+												mb: 0.5,
+												pt: 1,
+												borderTop: 1,
+												borderColor: 'divider',
+											}}
+										>
+											<Typography
+												variant='caption'
+												sx={{
+													color: 'text.secondary',
+													fontWeight: 600,
+													textTransform: 'uppercase',
+													letterSpacing: 0.5,
+													fontSize: '0.7rem',
+												}}
+											>
+												SKU Filters
+											</Typography>
+										</Box>
+
+										<Autocomplete
+											multiple
+											size='small'
+											options={filterOptions.styles}
+											value={getFilterArray(tempFilter.style)}
+											onChange={(_event, value) => handleFilterChange('style', value)}
+											disableCloseOnSelect
+											slotProps={autocompleteSlotProps}
+											renderInput={(params) => <TextField {...params} label='Style' />}
+											sx={baseAutocompleteSx}
+										/>
+
+										<Box sx={{ display: 'flex', gap: 1 }}>
+											<Autocomplete
+												multiple
+												size='small'
+												options={filterOptions.colors}
+												value={getFilterArray(tempFilter.color)}
+												onChange={(_event, value) => handleFilterChange('color', value)}
+												disableCloseOnSelect
+												slotProps={autocompleteSlotProps}
+												renderInput={(params) => <TextField {...params} label='Color' />}
+												sx={{ ...baseAutocompleteSx, flex: 1 }}
+											/>
+
+											<Autocomplete
+												multiple
+												size='small'
+												options={filterOptions.sizes}
+												value={getFilterArray(tempFilter.size)}
+												onChange={(_event, value) => handleFilterChange('size', value)}
+												disableCloseOnSelect
+												slotProps={autocompleteSlotProps}
+												renderInput={(params) => <TextField {...params} label='Size' />}
+												sx={{ ...baseAutocompleteSx, flex: 1 }}
+											/>
+										</Box>
+
+										<Autocomplete
+											multiple
+											size='small'
+											options={filterOptions.priorities}
+											value={getFilterArray(tempFilter.priority)}
+											onChange={(_event, value) => handleFilterChange('priority', value)}
+											disableCloseOnSelect
+											slotProps={autocompleteSlotProps}
+											getOptionLabel={(option) =>
+												option === '1' ? 'Priority' : option === '5' ? 'Non-Priority' : option
+											}
+											renderInput={(params) => <TextField {...params} label='Priority' />}
+											sx={baseAutocompleteSx}
+										/>
+
+										{showRemainingCapacityFilter && (
+											<Box>
+												<Typography
+													variant='caption'
+													sx={{
+														color: 'text.secondary',
+														fontWeight: 600,
+														textTransform: 'uppercase',
+														letterSpacing: 0.5,
+														fontSize: '0.7rem',
+														display: 'block',
+														mb: 1,
+													}}
+												>
+													Remaining Machine Capacity &gt;= {tempFilter.remainingCapacityMin}%
+												</Typography>
+												<Slider
+													value={tempFilter.remainingCapacityMin}
+													onChange={(_event, value) =>
+														setTempFilter({
+															...tempFilter,
+															remainingCapacityMin: Array.isArray(value) ? value[0] : value,
+														})
+													}
+													min={0}
+													max={100}
+													step={1}
+													valueLabelDisplay='auto'
+													valueLabelFormat={(value) => `${value}%`}
+												/>
+											</Box>
+										)}
+									</Box>
+								</div>
+
+								{/* Footer */}
+								<div className='p-4 border-t border-gray-200 flex justify-end gap-3'>
+									<Button onClick={handleCancel} variant='outlined' sx={{ minWidth: 100 }}>
+										Cancel
+									</Button>
+									<Button
+										onClick={handleApply}
+										variant='contained'
+										sx={{ minWidth: 100, bgcolor: 'violet.600' }}
+									>
+										Apply
+									</Button>
+								</div>
+							</div>
+						</ClickAwayListener>
+					</Paper>
+				</Grow>
+			)}
+		</Popper>
 	);
 };
 

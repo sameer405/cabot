@@ -3,9 +3,14 @@ import api from '../client';
 import axios from 'axios';
 import Papa from 'papaparse';
 import { useLocation } from 'react-router-dom';
-import { applyLocationToScheduleDataPath, getScheduleLocationFromPathname } from '../utils/scheduleDataPaths';
+import {
+	applyIdentityToEditedPath,
+	applyLocationToScheduleDataPath,
+	getScheduleLocationFromPathname,
+} from '../utils/scheduleDataPaths';
 import { QUERY_KEY_DATAAPP_BY_SLUG, IDataAppDetails } from './useDataAppBySlug';
 import { QUERY_KEY_MACHINE_REMAINING_CAPACITY } from './useMachineRemainingCapacity';
+import usePlannerIdentity from './usePlannerIdentity';
 
 // Type for parsed CSV row
 type CSVRow = Record<string, string>;
@@ -19,25 +24,32 @@ const useResetSchedule = () => {
 	const queryClient = useQueryClient();
 	const { pathname } = useLocation();
 	const scheduleLocation = getScheduleLocationFromPathname(pathname);
+	const { identity } = usePlannerIdentity();
 
 	return useMutation({
 		mutationFn: async (): Promise<ResetScheduleResult> => {
+			// Multi-user: Reset clears the **caller's** edited draft only. The shared
+			// `df_unscheduled_mo.csv` is the source of truth for the queue and is not
+			// rewritten here — the backend handles queue updates on Finalize.
+			if (!identity || identity === 'other') {
+				throw new Error(
+					'Cannot reset schedule without a planner identity. Choose Kari or Mark from the planner chip.',
+				);
+			}
+
 			const dataAppDetails = queryClient.getQueryData<IDataAppDetails>([QUERY_KEY_DATAAPP_BY_SLUG]);
 			const intermediatePath = applyLocationToScheduleDataPath(
 				dataAppDetails?.modifyPath ?? 'current_schedule/df_schedule_intermediate.csv',
-				scheduleLocation
+				scheduleLocation,
 			)!;
-			const editPath = applyLocationToScheduleDataPath(
+			const baseEditPath = applyLocationToScheduleDataPath(
 				dataAppDetails?.editPath ?? 'current_schedule/df_schedule_edited.csv',
-				scheduleLocation
+				scheduleLocation,
 			)!;
+			const editPath = applyIdentityToEditedPath(baseEditPath, identity);
 			const unscheduledMoPath = applyLocationToScheduleDataPath(
 				dataAppDetails?.unscheduledMosPath ?? 'current_schedule/df_unscheduled_mo.csv',
-				scheduleLocation
-			)!;
-			const unscheduledMosTempPath = applyLocationToScheduleDataPath(
-				'current_schedule/df_unscheduled_mos_temp.csv',
-				scheduleLocation
+				scheduleLocation,
 			)!;
 
 			// Step 1: Download the intermediate schedule CSV and unscheduled MOs CSV in parallel
@@ -61,7 +73,7 @@ const useResetSchedule = () => {
 					headers: { ...scheduleDownloadResponse.data.headers, 'Access-Control-Allow-Origin': '*' },
 				}),
 				axios.get(unscheduledDownloadResponse.data.signedUrl, {
-				responseType: 'text',
+					responseType: 'text',
 					headers: { ...unscheduledDownloadResponse.data.headers, 'Access-Control-Allow-Origin': '*' },
 				}),
 			]);
@@ -74,35 +86,20 @@ const useResetSchedule = () => {
 				throw new Error('No CSV data received from unscheduled MOs');
 			}
 
-			// Step 3: Upload both files - schedule to edited path, unscheduled to temp path
-			const [scheduleUploadResponse, unscheduledUploadResponse] = await Promise.all([
-				api.ArtifactsControllerApi.getUploadSignedUrl3(editPath),
-				api.ArtifactsControllerApi.getUploadSignedUrl3(unscheduledMosTempPath),
-			]);
+			// Step 3: Upload the intermediate content to the caller's edited draft path only.
+			// The shared queue is **not** rewritten here.
+			const scheduleUploadResponse = await api.ArtifactsControllerApi.getUploadSignedUrl3(editPath);
 
 			if (!scheduleUploadResponse?.data?.signedUrl) {
 				throw new Error('No signed URL returned from the API for edited schedule');
 			}
 
-			if (!unscheduledUploadResponse?.data?.signedUrl) {
-				throw new Error('No signed URL returned from the API for unscheduled MOs temp file');
-			}
-
-			// Step 4: Upload both files in parallel
-			await Promise.all([
-				axios.put(scheduleUploadResponse.data.signedUrl, scheduleCsvContent.data, {
-					headers: {
-						'Content-Type': 'text/csv',
-						...scheduleUploadResponse.data.headers,
-					},
-				}),
-				axios.put(unscheduledUploadResponse.data.signedUrl, unscheduledCsvContent.data, {
+			await axios.put(scheduleUploadResponse.data.signedUrl, scheduleCsvContent.data, {
 				headers: {
 					'Content-Type': 'text/csv',
-						...unscheduledUploadResponse.data.headers,
+					...scheduleUploadResponse.data.headers,
 				},
-				}),
-			]);
+			});
 
 			// Step 5: Parse both CSV files
 			const scheduledParsedData = Papa.parse<CSVRow>(scheduleCsvContent.data, {

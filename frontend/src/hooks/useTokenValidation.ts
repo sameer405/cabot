@@ -12,12 +12,6 @@ const useTokenValidation = (): UseQueryResult<null, unknown> => {
 		queryKey: [QUERY_KEY_TOKEN_VALIDATION],
 		queryFn: async () => {
 			const token = getToken();
-
-			// Local dev bypass: skip the API call so the dashboard renders without a token.
-			if (!token && import.meta.env.DEV) {
-				return null;
-			}
-
 			try {
 				const authResponse = await api.SecurityControllerApi.validateToken({ token });
 				setUser(authResponse.data);

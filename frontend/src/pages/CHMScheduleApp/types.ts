@@ -37,6 +37,7 @@ export interface ScheduledMO {
 	durationMinutesTotal?: number; // Store total duration in minutes for the MO
 	originalCsvRow?: Record<string, any>; // Store entire original CSV row to preserve all columns
 	printed?: boolean;
+	completedPairs?: number; // Pairs completed from 5-min machine sync; undefined until Fuge wires backend
 }
 
 export interface QueueMO {

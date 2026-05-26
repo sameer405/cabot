@@ -11,6 +11,8 @@ dayjs.extend(utc);
 dayjs.extend(timezone);
 
 const getSlug = () => {
+	const slugFromParam = new URL(decodeURIComponent(window.location.href)).searchParams.get('slug');
+	if (slugFromParam) return slugFromParam;
 	return _.chain(window.location.href).split('/dataapps/').last().split('/').head().value();
 };
 

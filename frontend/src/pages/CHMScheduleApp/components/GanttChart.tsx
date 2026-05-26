@@ -51,6 +51,8 @@ interface GanttChartProps {
 	scrollToMOId?: string | null;
 	/** Changes when scheduled search/filters change so we re-scroll even if the first visible MO id is unchanged. */
 	scheduledScrollTrigger?: string;
+	/** Returns true if the current planner is allowed to edit this machine on this site. */
+	canEditMachineInSite: (machineId: string) => boolean;
 	onViewModeChange: (mode: string) => void;
 	onDrop: (e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => void;
 	onDragOver: (e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => void;
@@ -98,6 +100,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 	pulseAnimation,
 	shuffleMode,
 	scrollToMOId,
+	canEditMachineInSite,
 	scheduledScrollTrigger = '',
 	onViewModeChange,
 	onDrop,
@@ -500,18 +503,10 @@ const GanttChart: React.FC<GanttChartProps> = ({
 
 	const totalPages = Math.ceil(visibleMachines.length / machinesPerPage);
 
-	const matchesFilterByMoId = useMemo(() => {
-		const map = new Map<string, boolean>();
-		for (const item of visibleMOs) {
-			map.set(item.mo.id, item.matchesFilter !== false);
-		}
-		return map;
-	}, [visibleMOs]);
-
 	const orderedVisibleMoIds = useMemo(() => {
 		return visibleMachines.flatMap((machine) =>
 			visibleMOs
-				.filter((item) => item.mo.machineId === machine.id && item.matchesFilter !== false)
+				.filter((item) => item.mo.machineId === machine.id)
 				.map((item) => item.mo)
 				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime())
 				.map((mo) => mo.id),
@@ -1034,11 +1029,18 @@ const GanttChart: React.FC<GanttChartProps> = ({
 							const machineMoData = machineMOsMap.get(machine.id);
 							const machineMOs = machineMoData?.mos ?? [];
 							const localVisibleMOs = machineMoData ? getVisibleMOs(machineMoData, machine.id) : [];
+							// Multi-user: in Edit Mode, machines outside the current planner's scope are
+							// read-only. We grey them out, disable Pangea drag/drop, and rely on the parent
+							// handleDrop to reject native HTML5 drops with a toast.
+							const isMachineEditable = canEditMachineInSite(machine.id);
+							const isLockedByOwnership = shuffleMode && !isMachineEditable;
 
 							return (
 								<div
 									key={machine.id}
-									className='flex border-b hover:bg-gray-50 relative'
+									className={`flex border-b hover:bg-gray-50 relative ${
+										isLockedByOwnership ? 'bg-gray-100' : ''
+									}`}
 									onDrop={(e) => {
 										const timelineContainer = e.currentTarget.querySelector(
 											'.timeline-container',
@@ -1082,7 +1084,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 										}}
 									>
 										<div className='flex items-center gap-2'>
-											{machine.locked && <Lock size={14} />}
+											{(machine.locked || isLockedByOwnership) && <Lock size={14} />}
 											<div>
 												<div className='font-mono text-sm font-bold'>{machine.id}</div>
 												<div className='text-xs text-gray-600'>
@@ -1096,11 +1098,20 @@ const GanttChart: React.FC<GanttChartProps> = ({
 														: 'N/A'}
 													)
 												</div>
+												{isLockedByOwnership && (
+													<div className='text-[10px] text-amber-700 font-semibold uppercase tracking-wide'>
+														View only
+													</div>
+												)}
 											</div>
 										</div>
 									</div>
 
-									<Droppable droppableId={machine.id} direction='horizontal'>
+									<Droppable
+										droppableId={machine.id}
+										direction='horizontal'
+										isDropDisabled={isLockedByOwnership}
+									>
 										{(provided, snapshot) => (
 											<div
 												ref={provided.innerRef}
@@ -1121,6 +1132,8 @@ const GanttChart: React.FC<GanttChartProps> = ({
 														? 'rgba(59, 130, 246, 0.1)'
 														: 'transparent',
 													transition: 'background-color 0.3s ease',
+													opacity: isLockedByOwnership ? 0.55 : 1,
+													cursor: isLockedByOwnership ? 'not-allowed' : 'auto',
 												}}
 											>
 												{currentTimePosition !== null && (
@@ -1419,7 +1432,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 																	isPast ||
 																	isDowntimeOrChangeover(mo.event_type) ||
 																	selectedMOs.size > 0 || // Disable drag when multiple MOs are selected
-																	matchesFilterByMoId.get(mo.id) === false // Filtered out in Gantt (display: none)
+																		isLockedByOwnership // Disable drag on machines outside this planner's scope
 																}
 															>
 																{(provided, snapshot) => {
@@ -1450,9 +1463,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 																			shuffleMode={shuffleMode}
 																			isQueueDragging={isAnyDragging}
 																			orderedVisibleIds={orderedVisibleMoIds}
-																			filterHidden={
-																				matchesFilterByMoId.get(mo.id) === false
-																			}
+																			filterHidden={false}
 																			onMOClick={onMOClick}
 																			onMOCheckboxToggle={onMOCheckboxToggle}
 																			formatDate={formatDate}

@@ -39,10 +39,15 @@ const AbandonMOsDialog: React.FC<AbandonMOsDialogProps> = ({
 					</div>
 				</div>
 				<div className='p-6'>
-					<p className='text-gray-700 mb-6'>
-						Are you sure you want to abandon {selectedCount} {source} MO{selectedCount !== 1 ? 's' : ''}? This
-						action cannot be undone.
-					</p>
+					<div className='mb-6'>
+						<p className='text-gray-900 font-semibold text-base mb-2'>
+							You are about to remove {selectedCount} {source} MO{selectedCount !== 1 ? 's' : ''} from the
+							scheduling application. They will no longer be schedulable.
+						</p>
+						<p className='text-gray-600 text-sm'>
+							Are you sure you want to continue? This action cannot be undone.
+						</p>
+					</div>
 					<div className='flex justify-end gap-3'>
 						<button
 							onClick={onCancel}
