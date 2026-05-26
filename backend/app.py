@@ -1,4 +1,7 @@
+import os
+import sys
 import traceback
+import types
 from contextlib import asynccontextmanager
 
 # CRITICAL: load_dotenv() must run BEFORE importing db_setup so that the engine
@@ -12,17 +15,50 @@ except ImportError:
     # python-dotenv is an optional convenience for local dev; not required on RC
     pass
 
+# Local-mode shim for the platform-only `utils.notebookhelpers.helpers` module.
+# On RC, the platform injects this; locally it doesn't exist, so we register a
+# minimal stub in sys.modules BEFORE any router/db_setup import tries to use it.
+if os.environ.get("LOCAL_MODE") == "1":
+    _utils_pkg = types.ModuleType("utils")
+    _nb_pkg = types.ModuleType("utils.notebookhelpers")
+    _helpers_mod = types.ModuleType("utils.notebookhelpers.helpers")
+
+    class _LocalHelpers:
+        @staticmethod
+        def getOrCreateContext(**_kwargs):
+            return {}
+
+        @staticmethod
+        def get_user_token(_ctx):
+            return "local-token"
+
+        @staticmethod
+        def get_secret(_ctx, key):
+            return os.environ.get(key)
+
+    _helpers_mod.Helpers = _LocalHelpers
+    sys.modules["utils"] = _utils_pkg
+    sys.modules["utils.notebookhelpers"] = _nb_pkg
+    sys.modules["utils.notebookhelpers.helpers"] = _helpers_mod
+    print("[LOCAL_MODE=1] injected stub for utils.notebookhelpers.helpers")
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from db_setup import init_db, test_connection
-from routers import abandoned_mo, nfld_schedule, wtby_schedule
+from routers import abandoned_mo, nfld_schedule, wtby_schedule, local_fs
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db()
+    # Skip platform-bound DB init when running purely locally so the app boots
+    # without a database in front of it.
+    import os as _os
+    if _os.environ.get("LOCAL_MODE") != "1":
+        init_db()
+    else:
+        print("[LOCAL_MODE=1] skipping init_db (no DB required)")
     yield
 
 
@@ -53,6 +89,9 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(nfld_schedule.router)
 app.include_router(wtby_schedule.router)
 app.include_router(abandoned_mo.router)
+# Local-mode routes: /local/download|upload + signed-URL shims. Harmless to
+# mount unconditionally — only operates on the data/ folder.
+app.include_router(local_fs.router)
 
 
 @app.get("/health")

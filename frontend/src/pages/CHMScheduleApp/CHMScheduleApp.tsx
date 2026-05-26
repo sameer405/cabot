@@ -15,6 +15,7 @@ import { AutoScheduleMode } from '../../hooks/useAutoSchedule';
 import useExportUnscheduledMos from '../../hooks/useExportUnscheduledMos';
 import useAbandonMos from '../../hooks/useAbandonMos';
 import usePlannerIdentity from '../../hooks/usePlannerIdentity';
+import useSyncQueue from '../../hooks/useSyncQueue';
 import { useQueryClient } from '@tanstack/react-query';
 import Spinner from '../../components/widgets/Spinner';
 import { useToast } from '../../store/ToastContext';
@@ -99,12 +100,15 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	// Multi-user planner identity — gates drag/drop and edit actions per machine.
 	// When `location` is undefined (defensive — should not happen in real routes), all
 	// machines are treated as editable.
-	const { canEditMachine } = usePlannerIdentity();
+	const { identity, canEditMachine, getMyMachineIdList } = usePlannerIdentity();
+	const syncQueueMutation = useSyncQueue();
 	// Conflict modal shown when Finalize is rejected by the backend (HTTP 409).
 	const [conflictModalState, setConflictModalState] = useState<{
 		open: boolean;
 		duplicates: DuplicateMoDescriptor[];
 	}>({ open: false, duplicates: [] });
+	// "My Machines" toggle — only meaningful for Kari/Mark. Hides non-owned machine rows.
+	const [myMachinesOnly, setMyMachinesOnly] = useState(false);
 	const canEditMachineInSite = useCallback(
 		(machineId: string): boolean => (location ? canEditMachine(machineId, location) : true),
 		[canEditMachine, location],
@@ -127,6 +131,12 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const [queueMOs, setQueueMOs] = useState<QueueMO[]>([]);
 	// Store machines in state so we can update them when adding new month
 	const [machines, setMachines] = useState<Machine[]>([]);
+	// Machines the current planner can edit on this site. Drives the "Add to Machine"
+	// dropdown so Kari can't pick Mark's machines (and vice versa).
+	const editableMachines = useMemo(
+		() => machines.filter((m) => canEditMachineInSite(m.id)),
+		[machines, canEditMachineInSite],
+	);
 	const [selectedMachines, setSelectedMachines] = useState<string[]>([]);
 	const [selectedLocations, setSelectedLocations] = useState<ScheduleFacilityCode[]>(() =>
 		initialFacilityCodesForPage(location),
@@ -699,7 +709,13 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			visibleMOs.filter((item) => item.matchesFilter !== false).map((item) => item.mo.machineId),
 		);
 
-		const filteredMachines = machines.filter((m) => visibleMachineIds.has(m.id));
+		let filteredMachines = machines.filter((m) => visibleMachineIds.has(m.id));
+
+		// Multi-user "My Machines" filter: when the toggle is on, only show machines
+		// the current planner can edit. Hidden entirely (not greyed) per request.
+		if (myMachinesOnly && (identity === 'kari' || identity === 'mark')) {
+			filteredMachines = filteredMachines.filter((m) => canEditMachineInSite(m.id));
+		}
 
 		if (machineCapacitySortOrder === 'asc' || machineCapacitySortOrder === 'desc') {
 			return filteredMachines.sort((a, b) => {
@@ -713,7 +729,15 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		}
 
 		return filteredMachines.sort((a, b) => a.id.localeCompare(b.id));
-	}, [machines, visibleMOs, machineRemainingCapacityMap, machineCapacitySortOrder]);
+	}, [
+		machines,
+		visibleMOs,
+		machineRemainingCapacityMap,
+		machineCapacitySortOrder,
+		myMachinesOnly,
+		identity,
+		canEditMachineInSite,
+	]);
 
 	const scrollToMOId = useMemo(() => {
 		return visibleMOs.find((item) => item.matchesFilter !== false)?.mo.id ?? null;
@@ -1292,6 +1316,74 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		},
 		[autoScheduleMutation, selectedLocations, showToast],
 	);
+
+	// Multi-user "Sync Queue" — pull latest server queue and reconcile with local edits.
+	// Per design (minimal version): refreshes the queue panel only; other planners' machine
+	// views stay stale until Finalize (which has its own invalidate).
+	//
+	// Reconciliation formula (mirrors backend derive_shared_queue):
+	//   new_queue = (server_queue MINUS MOs I've placed on my machines locally)
+	//             UNION (MOs server still has on my machines but I've pushed back locally)
+	const handleSyncQueue = useCallback(async () => {
+		// Guard: don't sync mid-drag — the DOM might be holding a node that disappears.
+		if (draggedItem || draggedMO || draggedQueueMO) {
+			showToast('Cannot sync while dragging. Drop the MO first.', 'warning');
+			return;
+		}
+
+		try {
+			const { serverQueueRows, serverFinalRows } = await syncQueueMutation.mutateAsync();
+
+			const myMachineIds = location ? getMyMachineIdList(location, machines.map((m) => m.id)) : [];
+
+			const myCurrentMachineMos = new Set(
+				scheduledMOs
+					.filter((mo) => myMachineIds.includes(mo.machineId))
+					.map((mo) => String(mo.originalMo ?? mo.id)),
+			);
+
+			const serverFinalMosOnMyMachines = new Set(
+				serverFinalRows
+					.filter((row) => myMachineIds.includes(row.machine_id))
+					.map((row) => String(row.mo)),
+			);
+
+			// 1. Server's queue MOs the caller hasn't pulled onto a local machine
+			const transformedServerQueue = transformUnscheduledMos(serverQueueRows);
+			const newFromServer = transformedServerQueue.filter(
+				(mo) => !myCurrentMachineMos.has(String(mo.originalMo ?? mo.id)),
+			);
+
+			// 2. Local "pushed back" MOs — server still has them on my machines,
+			//    I removed them locally; keep them visible until my next Finalize.
+			const serverQueueMoIds = new Set(newFromServer.map((m) => String(m.originalMo ?? m.id)));
+			const pushedBack = queueMOs.filter((mo) => {
+				const id = String(mo.originalMo ?? mo.id);
+				return (
+					!serverQueueMoIds.has(id) &&
+					serverFinalMosOnMyMachines.has(id) &&
+					!myCurrentMachineMos.has(id)
+				);
+			});
+
+			setQueueMOs([...newFromServer, ...pushedBack]);
+			showToast('Queue synced.', 'success');
+		} catch (error) {
+			const message = error instanceof Error ? error.message : 'Unknown error';
+			showToast(`Sync failed: ${message}`, 'error');
+		}
+	}, [
+		syncQueueMutation,
+		draggedItem,
+		draggedMO,
+		draggedQueueMO,
+		location,
+		machines,
+		scheduledMOs,
+		queueMOs,
+		getMyMachineIdList,
+		showToast,
+	]);
 
 	const handleUndo = () => {
 		const confirmed = window.confirm(
@@ -2912,6 +3004,8 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				selectedLocations={selectedLocations}
 				onToggleLocation={toggleGlobalLocation}
 				scheduleLocation={location}
+				myMachinesOnly={myMachinesOnly}
+				onToggleMyMachinesOnly={() => setMyMachinesOnly((v) => !v)}
 			/>
 			<Suspense fallback={null}>
 				<ChangeoverModal
@@ -2961,6 +3055,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					filteredQueue={filteredQueue}
 					queueSearch={queueSearch}
 					queueFilter={queueFilter}
+					editableMachines={editableMachines}
 					filterOptions={filterOptions}
 					machines={machines}
 					selectedMachines={selectedMachines}
@@ -2979,6 +3074,9 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					queueMOs={queueMOs}
 					onExportCsv={handleExportUnscheduledCsv}
 					isExportingCsv={exportUnscheduledMosMutation.isPending}
+					onSyncQueue={handleSyncQueue}
+					isSyncingQueue={syncQueueMutation.isPending}
+					canSyncQueue={identity === 'kari' || identity === 'mark'}
 				/>
 
 				{/* Right Side - Table on top, Gantt below */}
@@ -3029,6 +3127,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 								scheduledSearch={scheduledSearch}
 								onScheduledSearchChange={setScheduledSearch}
 								visibleMachines={visibleMachines}
+								editableMachines={editableMachines}
 								machineRemainingCapacityMap={machineRemainingCapacityMap}
 								machineCapacitySortOrder={machineCapacitySortOrder}
 								onMachineCapacitySortOrderChange={setMachineCapacitySortOrder}

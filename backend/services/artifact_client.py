@@ -2,15 +2,32 @@
 
 Both the NFLD and WTBY recipes used to carry identical copies of these helpers;
 they now live in one place so the merged service has a single implementation.
+
+When `LOCAL_MODE=1` is set, both upload and download short-circuit to direct
+file I/O under `<repo>/data/<artifact_path>` so the recipes work locally with
+no platform connectivity.
 """
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import requests
 
 import config
+
+
+_LOCAL_DATA_ROOT = Path(__file__).resolve().parent.parent.parent / "data"
+
+
+def _is_local_mode() -> bool:
+    return os.environ.get("LOCAL_MODE") == "1"
+
+
+def _local_path(artifact_path: str) -> Path:
+    """Resolve `current_schedule_nfld/df_x.csv`-style paths under data/."""
+    return (_LOCAL_DATA_ROOT / artifact_path).resolve()
 
 
 def get_platform_base_url(context=None) -> str:
@@ -22,7 +39,6 @@ def get_platform_base_url(context=None) -> str:
 
 
 def upload_artifact_file(token: str, artifact_path: str, file_path: str, context=None) -> bool:
-    base_url = get_platform_base_url(context)
     if not artifact_path or not file_path:
         print("usage: upload_artifact_file(<artifact_path>, <file_path>)")
         return False
@@ -31,6 +47,16 @@ def upload_artifact_file(token: str, artifact_path: str, file_path: str, context
     if not p.is_file():
         print(f"error: file not found: {file_path}")
         return False
+
+    # Local-mode shortcut: copy the locally-built file straight into data/.
+    if _is_local_mode():
+        dest = _local_path(artifact_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, dest)
+        print(f"[LOCAL] copied {file_path} -> {dest}")
+        return True
+
+    base_url = get_platform_base_url(context)
 
     url = f"{base_url}v2/artifacts/signed-url"
     headers = {
@@ -92,6 +118,14 @@ def upload_artifact_file(token: str, artifact_path: str, file_path: str, context
 
 
 def get_artifact_file(token: str, file_name: str, context=None) -> str:
+    # Local-mode shortcut: return the path under data/ directly.
+    if _is_local_mode():
+        src = _local_path(file_name)
+        if not src.is_file():
+            raise RuntimeError(f"[LOCAL] file not found: {src}")
+        print(f"[LOCAL] reading {src}")
+        return str(src)
+
     base_url = get_platform_base_url(context)
     url = f"{base_url}v2/artifacts/download-signed-url"
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}

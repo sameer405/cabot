@@ -53,6 +53,8 @@ interface GanttChartProps {
 	scheduledScrollTrigger?: string;
 	/** Returns true if the current planner is allowed to edit this machine on this site. */
 	canEditMachineInSite: (machineId: string) => boolean;
+	/** Subset of machines the current planner can edit. Used to limit the "Add to Machine" dropdown. */
+	editableMachines?: Machine[];
 	onViewModeChange: (mode: string) => void;
 	onDrop: (e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => void;
 	onDragOver: (e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => void;
@@ -101,6 +103,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 	shuffleMode,
 	scrollToMOId,
 	canEditMachineInSite,
+	editableMachines,
 	scheduledScrollTrigger = '',
 	onViewModeChange,
 	onDrop,
@@ -732,7 +735,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 								<AddToMachineButton
 									selectedMOs={selectedMOs}
 									scheduledMOs={visibleMOs.map((item) => item.mo)}
-									machines={visibleMachines}
+									machines={editableMachines ?? visibleMachines}
 									onConfirm={onMoveMOsToMachine}
 									disabled={!shuffleMode}
 								/>

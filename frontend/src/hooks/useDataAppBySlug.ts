@@ -36,6 +36,32 @@ export const useDataAppBySlug = (): UseQueryResult<IDataAppDetails, unknown> => 
 		staleTime: Infinity,
 		queryKey: [QUERY_KEY_DATAAPP_BY_SLUG],
 		queryFn: async () => {
+			// Local dev bypass: skip the platform DataApp lookup and return a
+			// minimal synthetic record. Hooks downstream use defaults like
+			// `current_schedule/df_schedule_edited.csv` when paths are absent.
+			if (import.meta.env.DEV) {
+				return {
+					projectId: 'local-dev-project',
+					scenarioId: 'local-dev-scenario',
+					runProjectName: '',
+					predictionServiceName: '',
+					newAskAIFlow: false,
+					dataAppId: 'local-dev-dataapp',
+					askAIConfig: {},
+					entityName: '',
+					projectIdMapping: {
+						northfieldStep1: '',
+						northfieldStep2: '',
+						northfieldStep3: '',
+						northfieldStep4: '',
+						waterburyStep1: '',
+						waterburyStep2: '',
+						waterburyStep3: '',
+						waterburyStep4: '',
+					},
+				} as IDataAppDetails;
+			}
+
 			const slug = getSlug();
 
 			if (!slug) {

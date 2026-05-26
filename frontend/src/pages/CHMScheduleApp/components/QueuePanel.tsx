@@ -116,6 +116,8 @@ interface QueuePanelProps {
 	queueFilter: QueueFilter;
 	filterOptions: FilterOptions;
 	machines: Machine[];
+	/** Subset of `machines` the current planner can edit. Used to limit the "Add to Machine" dropdown. */
+	editableMachines?: Machine[];
 	selectedMachines: string[];
 	shuffleMode: boolean;
 	onToggleQueue: () => void;
@@ -136,6 +138,11 @@ interface QueuePanelProps {
 	queueMOs: QueueMO[];
 	onExportCsv: () => void;
 	isExportingCsv?: boolean;
+	/** Multi-user "Sync Queue" — pull latest server queue into local view. */
+	onSyncQueue?: () => void;
+	isSyncingQueue?: boolean;
+	/** Only Kari/Mark see the Sync button (Other is read-only). */
+	canSyncQueue?: boolean;
 }
 
 const QueuePanel: React.FC<QueuePanelProps> = ({
@@ -145,6 +152,7 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 	queueFilter,
 	filterOptions,
 	machines,
+	editableMachines,
 	selectedMachines,
 	shuffleMode,
 	onToggleQueue,
@@ -161,6 +169,9 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 	queueMOs,
 	onExportCsv,
 	isExportingCsv = false,
+	onSyncQueue,
+	isSyncingQueue = false,
+	canSyncQueue = false,
 }) => {
 	const theme = useTheme();
 	const [unscheduledExpanded, setUnscheduledExpanded] = React.useState<boolean>(true);
@@ -651,13 +662,44 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 												<AppendToMachineButton
 													selectedMOs={selectedQueueMOs}
 													queueMOs={queueMOs}
-													machines={machines}
+													machines={editableMachines ?? machines}
 													onConfirm={onAppendToMachine}
 													disabled={!shuffleMode}
 												/>
 											</Box>
 										)}
 									</Box>
+									{canSyncQueue && onSyncQueue && (
+										<Tooltip title='Pull latest queue from other planners' arrow>
+											<span>
+												<Button
+													variant='outlined'
+													size='small'
+													onClick={(e) => {
+														e.stopPropagation();
+														onSyncQueue();
+													}}
+													disabled={isSyncingQueue}
+													sx={{
+														textTransform: 'none',
+														minWidth: 'auto',
+														px: 1.5,
+														py: 0.5,
+														fontSize: '0.75rem',
+														minHeight: 32,
+														borderColor: 'rgb(245 158 11)',
+														color: 'rgb(180 83 9)',
+														'&:hover': {
+															borderColor: 'rgb(217 119 6)',
+															backgroundColor: 'rgba(245, 158, 11, 0.08)',
+														},
+													}}
+												>
+													{isSyncingQueue ? 'Syncing...' : '↻ Sync'}
+												</Button>
+											</span>
+										</Tooltip>
+									)}
 									<Tooltip title='Export unscheduled MOs CSV' arrow>
 										<span>
 											<Button

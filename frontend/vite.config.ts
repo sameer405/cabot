@@ -63,20 +63,33 @@ function fileProxyPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), fileProxyPlugin()],
-  // The slug below is rewritten by deploy-frontend.sh on every deploy.
-  // Local dev (`yarn dev`) falls back to BASE_PATH env or this last-deployed slug.
-  base: process.env.BASE_PATH ?? '/dataapps/38baa5a2-9baf-42c9-a1b2-def055331632',
+  // Must be relative ('./') for this platform's BYOR build pipeline. The pipeline
+  // rewrites relative asset paths in index.html during publish; absolute paths
+  // (`/dataapps/<slug>/...`) are left alone and cause asset 404s in production.
+  // This matches what works on the platform's known-good DataApp slots.
+  base: './',
   server: {
     host: '0.0.0.0',
     hmr: false,
     allowedHosts: ['.rapidcanvas.ai', '.rapidcanvas.net', 'localhost'],
     proxy: {
+      // Local dev proxies — all routed to the local FastAPI on :8000.
+      // `/api` covers signed-URL shims (mimicked from RC platform).
+      // `/local/...` covers actual data file reads/writes.
+      // `/fastapi-local/...` covers the multi-user finalize endpoint (the
+      //   prefix is stripped so the backend sees /api/v1/...).
       '/api': {
-        target: 'https://app.rapidcanvas.ai',
+        target: 'http://localhost:8000',
         changeOrigin: true,
-        headers: {
-          Origin: 'https://app.rapidcanvas.ai',
-        },
+      },
+      '/local': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+      },
+      '/fastapi-local': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        rewrite: (path: string) => path.replace(/^\/fastapi-local/, ''),
       },
     },
   },

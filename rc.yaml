@@ -1,0 +1,11 @@
+project:
+  name: Cabot Hosiery Mills - Demo
+  project_id: d7f3a4aa-6873-45a5-96fc-707cdd7e863c
+  tenant_id: a5a31d5a-7e17-4ed7-acdf-e7ab91c63f9b
+  tenant_name: Cabot Hosiery Mills
+host: https://app.rapidcanvas.ai/api/
+backend: {}
+frontend:
+  multiuser:
+    id: a293d75f-b0c8-48ec-a29e-d38ebcc27c02
+    slug: af8b6742-16b0-419b-ac8f-39f84dc96df7
