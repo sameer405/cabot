@@ -14,6 +14,7 @@ from ps_recipes.multi_user_merge import (
     find_mo_conflicts,
     merge_with_other_planners,
     safe_download_csv,
+    stamp_manual_log,
 )
 from services.artifact_client import get_artifact_file, upload_artifact_file
 
@@ -220,6 +221,7 @@ class UpdateScheduleModel:
         # Multi-user fields (Phase 4). machine_id_list empty → legacy single-user path.
         machine_id_list = model_input.get("machine_id_list") or []
         unscheduled_mos_path = model_input.get("unscheduled_mos_path")
+        schedule_person = model_input.get("schedule_person")
 
         local_edited_schedule_path = get_artifact_file(token, edited_schedule_path, context)
         local_downtime_path = get_artifact_file(token, downtime_path, context)
@@ -257,6 +259,10 @@ class UpdateScheduleModel:
             # Crucially: do NOT write anything. The caller is asked to resolve the
             # duplicates and finalize again.
             return build_conflict_response(conflicts)
+
+        # Schedule-log trail: stamp manual + person + Vermont time on MOs the
+        # planner newly placed/moved this finalize; unchanged MOs keep their log.
+        df_edited_mine = stamp_manual_log(df_edited_mine, df_final_current, schedule_person)
 
         # Apply changeover + downtime to caller's machines only.
         df_schedule_with_downtime_mine = _expand_changeover_and_downtime(

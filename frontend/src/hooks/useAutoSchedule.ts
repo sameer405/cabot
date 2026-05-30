@@ -1,83 +1,66 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import axios from 'axios';
 
-import api from '../client';
-import { QUERY_KEY_DATAAPP_BY_SLUG, IDataAppDetails, ProjectIdMapping, ProjectIdMappingKey } from './useDataAppBySlug';
 import { QUERY_KEY_PREDICTION_RESULTS } from './usePredictionResults';
 import { QUERY_KEY_UNSCHEDULED_MOS } from './useUnscheduledMos';
 import { QUERY_KEY_MACHINE_REMAINING_CAPACITY } from './useMachineRemainingCapacity';
 import { ScheduleFacilityCode } from '../utils/scheduleLocation';
+import { FASTAPI_BASE_URL } from '../utils/fastapiConfig';
+import { getToken } from '../utils/helpers';
+import { PLANNER_IDENTITY_LABEL } from '../utils/constants';
+import usePlannerIdentity from './usePlannerIdentity';
 
 export const enum UseAutoScheduleQueryKeys {
 	AutoSchedule = 'autoSchedule',
 }
 
-const RUN_PROJECT_SETTLE_MS = 5000;
-
-const RECIPE_QUEUE_INTERVAL_SEC = 5;
-const RECIPE_QUEUE_POLL_MS = RECIPE_QUEUE_INTERVAL_SEC * 1000;
-
-export type AutoScheduleMode = 'step1' | 'step2' | 'step3' | 'step4' | 'all';
-type StepMode = Exclude<AutoScheduleMode, 'all'>;
-const STEP_SEQUENCE: StepMode[] = ['step1', 'step2', 'step3', 'step4'];
+// One matching step per run — no more "Run All". The customer controls each
+// pass explicitly. step1=SKU, step2=style-color, step3=style-size, step4=product-family.
+export type AutoScheduleMode = 'step1' | 'step2' | 'step3' | 'step4';
 
 type AutoScheduleInput = {
 	mode: AutoScheduleMode;
 	location: ScheduleFacilityCode;
+	/** Machine set to scope the run to. When set, only that set's machines move. */
+	setId: string;
 };
 
-const mappingKeyFromStep = (step: StepMode, location: ScheduleFacilityCode): ProjectIdMappingKey => {
-	const prefix = location === ScheduleFacilityCode.NFLD ? 'northfield' : 'waterbury';
-	const stepSuffix = (step.charAt(0).toUpperCase() + step.slice(1)) as 'Step1' | 'Step2' | 'Step3' | 'Step4';
-	return `${prefix}${stepSuffix}` as ProjectIdMappingKey;
-};
+const stepNumber = (mode: AutoScheduleMode): number => Number(mode.replace('step', ''));
 
-const pollRecipeQueue = (projectId: string): Promise<void> =>
-	new Promise<void>((resolve, reject) => {
-		const intervalId = setInterval(async () => {
-			try {
-				const response = await api.fetchResponse(
-					async () => await api.DfsRunConfigGroupControllerV2Api.getRecipeQueue(projectId),
-					false,
-				);
-				if (!response?.projectHasRunningRecipe) {
-					clearInterval(intervalId);
-					resolve();
-				}
-			} catch (e) {
-				clearInterval(intervalId);
-				reject(e);
-			}
-		}, RECIPE_QUEUE_POLL_MS);
-	});
+const siteFromLocation = (location: ScheduleFacilityCode): 'nfld' | 'wtby' =>
+	location === ScheduleFacilityCode.WTBY ? 'wtby' : 'nfld';
 
 const useAutoSchedule = () => {
 	const queryClient = useQueryClient();
+	const { identity } = usePlannerIdentity();
 
 	return useMutation({
 		mutationKey: [UseAutoScheduleQueryKeys.AutoSchedule],
 		mutationFn: async (input: AutoScheduleInput) => {
-			const dataAppDetails = queryClient.getQueryData<IDataAppDetails>([QUERY_KEY_DATAAPP_BY_SLUG]);
-			const projectIdMapping = dataAppDetails?.projectIdMapping as ProjectIdMapping;
+			// Single FastAPI call replaces the old "run one RC project per step"
+			// pipeline. The site is in the path; step + set_id + person go in the body.
+			const site = siteFromLocation(input.location);
+			const token = getToken();
+			const schedulePerson = identity && identity !== 'other' ? PLANNER_IDENTITY_LABEL[identity] : undefined;
 
-			const steps: StepMode[] = input.mode === 'all' ? STEP_SEQUENCE : [input.mode as StepMode];
-
-			for (const step of steps) {
-				const projectId = projectIdMapping[mappingKeyFromStep(step, input.location)];
-
-				if (!projectId) {
-					throw new Error(`Step ${step.replace('step', '')} is not yet configured on the backend`);
-				}
-
-				await api.ProjectControllerV2Api.runProject1(projectId, undefined, undefined, false);
-				await new Promise((resolve) => setTimeout(resolve, RUN_PROJECT_SETTLE_MS));
-				await pollRecipeQueue(projectId);
-			}
+			const { data } = await axios.post(
+				`${FASTAPI_BASE_URL}/api/v1/autoschedule/${site}`,
+				{ step: stepNumber(input.mode), set_id: input.setId, schedule_person: schedulePerson },
+				{
+					headers: {
+						'Content-Type': 'application/json',
+						...(token ? { Authorization: `Bearer ${token}` } : {}),
+					},
+				},
+			);
 
 			await Promise.all([
 				queryClient.invalidateQueries({ queryKey: [QUERY_KEY_PREDICTION_RESULTS] }),
 				queryClient.invalidateQueries({ queryKey: [QUERY_KEY_UNSCHEDULED_MOS] }),
 				queryClient.invalidateQueries({ queryKey: [QUERY_KEY_MACHINE_REMAINING_CAPACITY] }),
 			]);
+
+			return data;
 		},
 	});
 };

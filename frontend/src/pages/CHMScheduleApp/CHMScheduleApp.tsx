@@ -12,6 +12,7 @@ import useFinalizeSchedule, {
 import useResetSchedule from '../../hooks/useResetSchedule';
 import useAutoSchedule from '../../hooks/useAutoSchedule';
 import { AutoScheduleMode } from '../../hooks/useAutoSchedule';
+import useRollbackAutoSchedule from '../../hooks/useRollbackAutoSchedule';
 import useExportUnscheduledMos from '../../hooks/useExportUnscheduledMos';
 import useAbandonMos from '../../hooks/useAbandonMos';
 import usePlannerIdentity from '../../hooks/usePlannerIdentity';
@@ -45,6 +46,7 @@ import Footer from './components/Footer';
 import GanttChart from './components/GanttChart';
 import ScheduleTableWrapper from './components/ScheduleTableWrapper';
 import FrozenPeriodDialog from './components/FrozenPeriodDialog';
+import SetPickerDialog from './components/SetPickerDialog';
 import ChangeoverModal from './components/ChangeoverModal';
 import UnsavedChangesDialog from './components/UnsavedChangesDialog';
 import MODetailsPanel from './components/MODetailsPanel';
@@ -94,6 +96,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const { showToast } = useToast();
 	const resetScheduleMutation = useResetSchedule();
 	const autoScheduleMutation = useAutoSchedule();
+	const rollbackAutoScheduleMutation = useRollbackAutoSchedule();
 	const exportUnscheduledMosMutation = useExportUnscheduledMos();
 	const abandonMosMutation = useAbandonMos();
 
@@ -166,6 +169,10 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	});
 	const [machineCapacitySortOrder, setMachineCapacitySortOrder] = useState<'original' | 'asc' | 'desc'>('original');
 	const [autoScheduleModeInFlight, setAutoScheduleModeInFlight] = useState<AutoScheduleMode | null>(null);
+	// The step the planner picked from the menu, awaiting a machine-set choice.
+	const [pendingAutoStep, setPendingAutoStep] = useState<AutoScheduleMode | null>(null);
+	// True after a fresh auto-schedule run, until it's undone (enables the Undo button).
+	const [canRollbackAutoSchedule, setCanRollbackAutoSchedule] = useState(false);
 
 	// Defer non-critical filter updates for better performance
 	// This allows React to prioritize urgent updates over filter computations
@@ -1289,23 +1296,35 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		}
 	}, [scheduledMOs, machines, queueMOs, finalizeScheduleMutation, showToast]);
 
-	const handleAutoSchedule = useCallback(
-		(mode: AutoScheduleMode) => {
+	// Picking a step no longer runs immediately — it opens the set picker so the
+	// planner can scope the run to one machine set (Task 2).
+	const handleAutoSchedule = useCallback((mode: AutoScheduleMode) => {
+		setPendingAutoStep(mode);
+	}, []);
+
+	// Fired from the set picker once a set is chosen.
+	const runAutoScheduleForSet = useCallback(
+		(setId: string) => {
+			const mode = pendingAutoStep;
+			if (!mode) return;
 			const activeLocation = selectedLocations[0] ?? ScheduleFacilityCode.NFLD;
 			setAutoScheduleModeInFlight(mode);
 			autoScheduleMutation.mutate(
 				{
 					mode,
 					location: activeLocation,
+					setId,
 				},
 				{
 					onSuccess: () => {
-						const stepLabel = mode === 'all' ? 'All Steps' : `Step ${mode.replace('step', '')}`;
-						showToast(`Auto-schedule ${stepLabel} completed`, 'success');
+						const stepLabel = `Step ${mode.replace('step', '')}`;
+						showToast(`Auto-schedule ${stepLabel} on set ${setId} completed`, 'success');
+						setPendingAutoStep(null);
+						setCanRollbackAutoSchedule(true);
 					},
 					onError: (err) => {
 						const message = err instanceof Error ? err.message : 'Unknown error';
-						const stepLabel = mode === 'all' ? 'All Steps' : `Step ${mode.replace('step', '')}`;
+						const stepLabel = `Step ${mode.replace('step', '')}`;
 						showToast(`Auto-schedule ${stepLabel} failed: ${message}`, 'error');
 					},
 					onSettled: () => {
@@ -1314,8 +1333,29 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				},
 			);
 		},
-		[autoScheduleMutation, selectedLocations, showToast],
+		[autoScheduleMutation, pendingAutoStep, selectedLocations, showToast],
 	);
+
+	const handleRollbackAutoSchedule = useCallback(() => {
+		const activeLocation = selectedLocations[0] ?? ScheduleFacilityCode.NFLD;
+		rollbackAutoScheduleMutation.mutate(
+			{ location: activeLocation },
+			{
+				onSuccess: (data) => {
+					if (data?.status === 'nothing_to_restore') {
+						showToast('Nothing to undo', 'info');
+						return;
+					}
+					showToast('Auto-schedule undone — schedule restored', 'success');
+					setCanRollbackAutoSchedule(false);
+				},
+				onError: (err) => {
+					const message = err instanceof Error ? err.message : 'Unknown error';
+					showToast(`Undo failed: ${message}`, 'error');
+				},
+			},
+		);
+	}, [rollbackAutoScheduleMutation, selectedLocations, showToast]);
 
 	// Multi-user "Sync Queue" — pull latest server queue and reconcile with local edits.
 	// Per design (minimal version): refreshes the queue panel only; other planners' machine
@@ -3000,6 +3040,9 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				isAutoScheduling={autoScheduleMutation.isPending}
 				autoScheduleModeInFlight={autoScheduleModeInFlight}
 				onAutoSchedule={handleAutoSchedule}
+				onRollbackAutoSchedule={handleRollbackAutoSchedule}
+				isRollingBackAutoSchedule={rollbackAutoScheduleMutation.isPending}
+				canRollbackAutoSchedule={canRollbackAutoSchedule}
 				isLoadingIntermediateSchedule={shuffleMode && isPending}
 				selectedLocations={selectedLocations}
 				onToggleLocation={toggleGlobalLocation}
@@ -3046,6 +3089,15 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				open={conflictModalState.open}
 				duplicates={conflictModalState.duplicates}
 				onClose={() => setConflictModalState({ open: false, duplicates: [] })}
+			/>
+
+			<SetPickerDialog
+				open={pendingAutoStep !== null}
+				site={(selectedLocations[0] ?? ScheduleFacilityCode.NFLD) === ScheduleFacilityCode.WTBY ? 'wtby' : 'nfld'}
+				step={pendingAutoStep}
+				isRunning={autoScheduleMutation.isPending}
+				onClose={() => setPendingAutoStep(null)}
+				onConfirm={runAutoScheduleForSet}
 			/>
 
 			<div className='flex-1 flex overflow-hidden'>

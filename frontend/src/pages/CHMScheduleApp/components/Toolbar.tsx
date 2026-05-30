@@ -1,7 +1,7 @@
 import React from 'react';
-import { CircularProgress, Tooltip, Menu, MenuItem, Divider, ListItemText, Box } from '@mui/material';
+import { CircularProgress, Tooltip, Menu, MenuItem, ListItemText, Box } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { Save, RotateCcw, TrendingDown, Edit, Eye, CheckCircle, Lock, CalendarClock, ChevronDown, Layers, User } from 'lucide-react';
+import { Save, RotateCcw, TrendingDown, Edit, Eye, CheckCircle, Lock, CalendarClock, ChevronDown, Undo2, User } from 'lucide-react';
 import { Changeovers, ScheduleFacilityCode, ScheduleSite, SchedulePageLocation } from '../types';
 import { TOOLBAR_MESSAGES } from './toolbarMessages';
 import { AutoScheduleMode } from '../../../hooks/useAutoSchedule';
@@ -10,11 +10,11 @@ import { PLANNER_IDENTITY_LABEL } from '../../../utils/constants';
 
 const VIOLET = '#7c3aed';
 
-const STEPS: { mode: Exclude<AutoScheduleMode, 'all'>; description: string }[] = [
-	{ mode: 'step1', description: 'Optimize by SKU' },
-	{ mode: 'step2', description: 'Optimize by Style' },
-	{ mode: 'step3', description: 'Optimize by Color' },
-	{ mode: 'step4', description: 'Optimize by Priority' },
+const STEPS: { mode: AutoScheduleMode; description: string }[] = [
+	{ mode: 'step1', description: 'Match SKU' },
+	{ mode: 'step2', description: 'Match Style-Color' },
+	{ mode: 'step3', description: 'Match Style-Size' },
+	{ mode: 'step4', description: 'Match Product Family' },
 ];
 
 interface ToolbarProps {
@@ -35,6 +35,11 @@ interface ToolbarProps {
 	isAutoScheduling: boolean;
 	autoScheduleModeInFlight: AutoScheduleMode | null;
 	onAutoSchedule: (mode: AutoScheduleMode) => void;
+	/** Undo the most recent auto-schedule run (Task 3 rollback). */
+	onRollbackAutoSchedule: () => void;
+	isRollingBackAutoSchedule: boolean;
+	/** True only when there's a fresh auto-schedule run that can be undone. */
+	canRollbackAutoSchedule: boolean;
 	isLoadingIntermediateSchedule: boolean;
 	selectedLocations: ScheduleFacilityCode[];
 	onToggleLocation: (facility: ScheduleFacilityCode) => void;
@@ -47,7 +52,6 @@ interface ToolbarProps {
 
 const getStepLabel = (mode: AutoScheduleMode | null): string => {
 	if (!mode) return '';
-	if (mode === 'all') return 'All Steps';
 	return `Step ${mode.replace('step', '')}`;
 };
 
@@ -69,6 +73,9 @@ const Toolbar: React.FC<ToolbarProps> = ({
 	isAutoScheduling,
 	autoScheduleModeInFlight,
 	onAutoSchedule,
+	onRollbackAutoSchedule,
+	isRollingBackAutoSchedule,
+	canRollbackAutoSchedule,
 	isLoadingIntermediateSchedule,
 	selectedLocations,
 	onToggleLocation,
@@ -76,7 +83,8 @@ const Toolbar: React.FC<ToolbarProps> = ({
 	myMachinesOnly = false,
 	onToggleMyMachinesOnly,
 }) => {
-	const toolbarBusy = isSaving || isFinalizing || isResetting || isAutoScheduling || isLoadingIntermediateSchedule;
+	const toolbarBusy =
+		isSaving || isFinalizing || isResetting || isAutoScheduling || isRollingBackAutoSchedule || isLoadingIntermediateSchedule;
 
 	// Planner identity — drives Edit-Mode gating and the chip below.
 	// If scheduleLocation is undefined (Toolbar used outside a site route), fall back to original
@@ -116,7 +124,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
 	return (
 		<div className='bg-white border-b border-gray-200 px-6 py-3'>
 			<div className='flex items-center justify-between'>
-				<div className='flex items-center gap-2'>
+				<div className='flex items-center gap-1.5'>
 					{/* Segmented Control for Edit/View Mode */}
 					<div className='flex items-center bg-gray-100 rounded-lg p-1 border border-gray-200'>
 						<button
@@ -154,188 +162,191 @@ const Toolbar: React.FC<ToolbarProps> = ({
 						</Tooltip>
 					</div>
 
-					<Tooltip title={shuffleMode ? TOOLBAR_MESSAGES.SAVE_ENABLED : TOOLBAR_MESSAGES.SAVE_DISABLED} arrow>
-						<span>
-							<button
-								onClick={onSave}
-								disabled={!shuffleMode || toolbarBusy || !canEdit}
-								className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
-									shuffleMode && !toolbarBusy
-										? 'bg-green-600 text-white hover:bg-green-700 cursor-pointer'
-										: 'bg-gray-300 text-gray-500 cursor-not-allowed'
-								}`}
-							>
-								<Save size={16} />
-								{isSaving ? 'Saving...' : 'Save'}
-							</button>
-						</span>
-					</Tooltip>
+					{/* Edit-mode actions — hidden entirely in View Only mode so the bar stays clean */}
+					{shuffleMode && (
+						<>
+							<div className='w-px h-9 bg-gray-200 mx-1' aria-hidden />
 
-					<Tooltip
-						title={shuffleMode ? TOOLBAR_MESSAGES.FINALIZE_ENABLED : TOOLBAR_MESSAGES.FINALIZE_DISABLED}
-						arrow
-					>
-						<span>
-							<button
-								onClick={onFinalize}
-								disabled={!shuffleMode || toolbarBusy || !canEdit}
-								className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
-									shuffleMode && !toolbarBusy
-										? 'bg-blue-600 text-white hover:bg-blue-700 cursor-pointer'
-										: 'bg-gray-300 text-gray-500 cursor-not-allowed'
-								}`}
-							>
-								<CheckCircle size={16} />
-								{isFinalizing ? 'Finalizing...' : 'Finalize'}
-							</button>
-						</span>
-					</Tooltip>
-
-					<Tooltip title={shuffleMode ? TOOLBAR_MESSAGES.RESET : TOOLBAR_MESSAGES.SAVE_DISABLED} arrow>
-						<span>
-							<button
-								onClick={onUndo}
-								disabled={!shuffleMode || toolbarBusy || !canEdit}
-								className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
-									shuffleMode && !toolbarBusy
-										? 'bg-gray-100 text-gray-700 hover:bg-gray-200 cursor-pointer'
-										: 'bg-gray-200 text-gray-400 cursor-not-allowed'
-								}`}
-							>
-								<RotateCcw size={16} />
-								{isResetting ? 'Resetting...' : 'Reset'}
-							</button>
-						</span>
-					</Tooltip>
-
-					{/* Auto-Schedule dropdown */}
-					<Tooltip
-						title={shuffleMode ? TOOLBAR_MESSAGES.AUTO_SCHEDULE : TOOLBAR_MESSAGES.AUTO_SCHEDULE_DISABLED}
-						arrow
-					>
-						<span>
-							<button
-								type='button'
-								onClick={handleMenuOpen}
-								disabled={!shuffleMode || toolbarBusy || !canEdit}
-								className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
-									shuffleMode && !toolbarBusy
-										? 'bg-violet-600 text-white hover:bg-violet-700 cursor-pointer'
-										: 'bg-gray-300 text-gray-500 cursor-not-allowed'
-								}`}
-							>
-								{isAutoScheduling ? (
-									<CircularProgress size={16} sx={{ color: 'inherit' }} />
-								) : (
-									<CalendarClock size={16} className='shrink-0' aria-hidden />
-								)}
+							{/* Save — primary */}
+							<Tooltip title={TOOLBAR_MESSAGES.SAVE_ENABLED} arrow>
 								<span>
-									{isAutoScheduling
-										? `Auto-Scheduling ${getStepLabel(autoScheduleModeInFlight)}...`
-										: 'Auto-Schedule'}
+									<button
+										onClick={onSave}
+										disabled={toolbarBusy || !canEdit}
+										className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
+											!toolbarBusy && canEdit
+												? 'bg-green-600 text-white hover:bg-green-700 cursor-pointer'
+												: 'bg-gray-200 text-gray-400 cursor-not-allowed'
+										}`}
+									>
+										<Save size={16} />
+										{isSaving ? 'Saving...' : 'Save'}
+									</button>
 								</span>
-								{!isAutoScheduling && <ChevronDown size={14} className='shrink-0' />}
-							</button>
-						</span>
-					</Tooltip>
+							</Tooltip>
 
-					<Menu
-						anchorEl={menuAnchorEl}
-						open={menuOpen}
-						onClose={handleMenuClose}
-						anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-						transformOrigin={{ vertical: 'top', horizontal: 'left' }}
-						slotProps={{
-							paper: {
-								sx: {
-									mt: 0.5,
-									minWidth: 240,
-									boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
-									borderRadius: 2,
-									border: '1px solid',
-									borderColor: 'divider',
-									overflow: 'hidden',
-								},
-							},
-						}}
-					>
-						{STEPS.map((step, i) => (
-							<MenuItem
-								key={step.mode}
-								onClick={() => handleStep(step.mode)}
-								sx={{
-									px: 2,
-									py: 1.25,
-									gap: 1.5,
-									alignItems: 'flex-start',
-									'&:hover': { bgcolor: alpha(VIOLET, 0.06) },
+							{/* Finalize — primary */}
+							<Tooltip title={TOOLBAR_MESSAGES.FINALIZE_ENABLED} arrow>
+								<span>
+									<button
+										onClick={onFinalize}
+										disabled={toolbarBusy || !canEdit}
+										className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
+											!toolbarBusy && canEdit
+												? 'bg-blue-600 text-white hover:bg-blue-700 cursor-pointer'
+												: 'bg-gray-200 text-gray-400 cursor-not-allowed'
+										}`}
+									>
+										<CheckCircle size={16} />
+										{isFinalizing ? 'Finalizing...' : 'Finalize'}
+									</button>
+								</span>
+							</Tooltip>
+
+							{/* Reset — secondary, icon-only */}
+							<Tooltip title={isResetting ? 'Resetting…' : TOOLBAR_MESSAGES.RESET} arrow>
+								<span>
+									<button
+										onClick={onUndo}
+										disabled={toolbarBusy || !canEdit}
+										aria-label='Reset'
+										className={`flex items-center justify-center h-10 w-10 rounded-lg transition-colors ${
+											!toolbarBusy && canEdit
+												? 'text-gray-600 hover:bg-gray-100 cursor-pointer'
+												: 'text-gray-300 cursor-not-allowed'
+										}`}
+									>
+										{isResetting ? <CircularProgress size={16} sx={{ color: 'inherit' }} /> : <RotateCcw size={18} />}
+									</button>
+								</span>
+							</Tooltip>
+
+							<div className='w-px h-9 bg-gray-200 mx-1' aria-hidden />
+
+							{/* Auto-Schedule dropdown — primary */}
+							<Tooltip title={TOOLBAR_MESSAGES.AUTO_SCHEDULE} arrow>
+								<span>
+									<button
+										type='button'
+										onClick={handleMenuOpen}
+										disabled={toolbarBusy || !canEdit}
+										className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-colors ${
+											!toolbarBusy && canEdit
+												? 'bg-violet-600 text-white hover:bg-violet-700 cursor-pointer'
+												: 'bg-gray-200 text-gray-400 cursor-not-allowed'
+										}`}
+									>
+										{isAutoScheduling ? (
+											<CircularProgress size={16} sx={{ color: 'inherit' }} />
+										) : (
+											<CalendarClock size={16} className='shrink-0' aria-hidden />
+										)}
+										<span>
+											{isAutoScheduling
+												? `Auto-Scheduling ${getStepLabel(autoScheduleModeInFlight)}…`
+												: 'Auto-Schedule'}
+										</span>
+										{!isAutoScheduling && <ChevronDown size={14} className='shrink-0' />}
+									</button>
+								</span>
+							</Tooltip>
+
+							<Menu
+								anchorEl={menuAnchorEl}
+								open={menuOpen}
+								onClose={handleMenuClose}
+								anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+								transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+								slotProps={{
+									paper: {
+										sx: {
+											mt: 0.5,
+											minWidth: 240,
+											boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+											borderRadius: 2,
+											border: '1px solid',
+											borderColor: 'divider',
+											overflow: 'hidden',
+										},
+									},
 								}}
 							>
-								<Box
-									sx={{
-										width: 22,
-										height: 22,
-										borderRadius: '50%',
-										bgcolor: alpha(VIOLET, 0.1),
-										color: VIOLET,
-										display: 'flex',
-										alignItems: 'center',
-										justifyContent: 'center',
-										fontSize: '0.65rem',
-										fontWeight: 700,
-										flexShrink: 0,
-										mt: 0.2,
-									}}
-								>
-									{i + 1}
-								</Box>
-								<ListItemText
-									primary={`Step ${i + 1}`}
-									secondary={step.description}
-									primaryTypographyProps={{ fontWeight: 600, fontSize: '0.875rem', lineHeight: 1.4 }}
-									secondaryTypographyProps={{ fontSize: '0.75rem', lineHeight: 1.4 }}
-								/>
-							</MenuItem>
-						))}
-						<Divider />
-						<MenuItem
-							onClick={() => handleStep('all')}
-							sx={{
-								px: 2,
-								py: 1.25,
-								gap: 1.5,
-								alignItems: 'flex-start',
-								bgcolor: alpha(VIOLET, 0.03),
-								'&:hover': { bgcolor: alpha(VIOLET, 0.08) },
-							}}
-						>
-							<Box
-								sx={{
-									width: 22,
-									height: 22,
-									borderRadius: '50%',
-									bgcolor: VIOLET,
-									color: 'white',
-									display: 'flex',
-									alignItems: 'center',
-									justifyContent: 'center',
-									flexShrink: 0,
-									mt: 0.2,
-								}}
-							>
-								<Layers size={12} />
-							</Box>
-							<ListItemText
-								primary='Run All Steps'
-								secondary='Runs steps 1 through 4 in sequence'
-								primaryTypographyProps={{ fontWeight: 700, fontSize: '0.875rem', color: VIOLET, lineHeight: 1.4 }}
-								secondaryTypographyProps={{ fontSize: '0.75rem', lineHeight: 1.4 }}
-							/>
-						</MenuItem>
-					</Menu>
+								{STEPS.map((step, i) => (
+									<MenuItem
+										key={step.mode}
+										onClick={() => handleStep(step.mode)}
+										sx={{
+											px: 2,
+											py: 1.25,
+											gap: 1.5,
+											alignItems: 'flex-start',
+											'&:hover': { bgcolor: alpha(VIOLET, 0.06) },
+										}}
+									>
+										<Box
+											sx={{
+												width: 22,
+												height: 22,
+												borderRadius: '50%',
+												bgcolor: alpha(VIOLET, 0.1),
+												color: VIOLET,
+												display: 'flex',
+												alignItems: 'center',
+												justifyContent: 'center',
+												fontSize: '0.65rem',
+												fontWeight: 700,
+												flexShrink: 0,
+												mt: 0.2,
+											}}
+										>
+											{i + 1}
+										</Box>
+										<ListItemText
+											primary={`Step ${i + 1}`}
+											secondary={step.description}
+											primaryTypographyProps={{ fontWeight: 600, fontSize: '0.875rem', lineHeight: 1.4 }}
+											secondaryTypographyProps={{ fontSize: '0.75rem', lineHeight: 1.4 }}
+										/>
+									</MenuItem>
+								))}
+							</Menu>
 
-					{/* "My Machines" toggle — only for Kari/Mark; hides non-owned machine rows */}
+							{/* Undo Auto-Schedule — secondary, icon-only single-step rollback */}
+							<Tooltip
+								title={
+									canRollbackAutoSchedule
+										? 'Undo the last auto-schedule run (restore the schedule from just before it)'
+										: 'Nothing to undo — run an auto-schedule first'
+								}
+								arrow
+							>
+								<span>
+									<button
+										type='button'
+										onClick={onRollbackAutoSchedule}
+										disabled={toolbarBusy || !canEdit || !canRollbackAutoSchedule}
+										aria-label='Undo Auto-Schedule'
+										className={`flex items-center justify-center h-10 w-10 rounded-lg transition-colors ${
+											!toolbarBusy && canEdit && canRollbackAutoSchedule
+												? 'text-violet-700 hover:bg-violet-50 cursor-pointer'
+												: 'text-gray-300 cursor-not-allowed'
+										}`}
+									>
+										{isRollingBackAutoSchedule ? (
+											<CircularProgress size={16} sx={{ color: 'inherit' }} />
+										) : (
+											<Undo2 size={18} className='shrink-0' aria-hidden />
+										)}
+									</button>
+								</span>
+							</Tooltip>
+						</>
+					)}
+
+					{/* "My Machines" toggle — view filter, shown in both modes (only for Kari/Mark) */}
 					{(identity === 'kari' || identity === 'mark') && onToggleMyMachinesOnly && (
+						<>
+						<div className='w-px h-9 bg-gray-200 mx-1' aria-hidden />
 						<Tooltip
 							title={
 								myMachinesOnly
@@ -348,7 +359,7 @@ const Toolbar: React.FC<ToolbarProps> = ({
 								type='button'
 								onClick={onToggleMyMachinesOnly}
 								disabled={toolbarBusy}
-								className={`flex items-center gap-2 px-3 py-2 rounded-lg font-medium text-sm transition-colors ml-2 ${
+								className={`flex items-center gap-2 px-3 py-2 rounded-lg font-medium text-sm transition-colors ${
 									myMachinesOnly
 										? 'bg-amber-500 text-white hover:bg-amber-600'
 										: 'bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200'
@@ -364,10 +375,11 @@ const Toolbar: React.FC<ToolbarProps> = ({
 								/>
 							</button>
 						</Tooltip>
+						</>
 					)}
 
 					{!scheduleLocation && (
-						<div className='flex items-center gap-2 ml-2'>
+						<div className='flex items-center gap-2 ml-1'>
 							<span className='text-sm font-medium text-gray-700'>Location:</span>
 							<div className='flex items-center bg-gray-100 rounded-lg p-1 border border-gray-200'>
 								<button

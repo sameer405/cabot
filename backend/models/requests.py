@@ -21,6 +21,28 @@ class FinalizeScheduleRequest(BaseModel):
         default=None,
         description="Shared unscheduled MOs CSV path. Required when machine_id_list is non-empty.",
     )
+    schedule_person: Optional[str] = Field(
+        default=None,
+        description="Planner finalizing (Kari/Mark). Stamped on MOs newly placed/moved this finalize.",
+    )
+
+
+class AutoScheduleRequest(BaseModel):
+    """Payload for POST /api/v1/autoschedule/{site}.
+
+    Runs ONE matching step for the site. `set_id` is reserved for Task 2
+    (scope the run to a single machine set) and ignored for now.
+    """
+
+    step: int = Field(..., ge=1, le=4, description="Matching step to run: 1=SKU, 2=style-color, 3=style-size, 4=product-family")
+    set_id: Optional[str] = Field(
+        None,
+        description="Machine set to scope the run to. Reserved for Task 2; ignored for now.",
+    )
+    schedule_person: Optional[str] = Field(
+        None,
+        description="Planner who ran it (Kari/Mark). Stamped on the rows this run schedules.",
+    )
 
 
 class AbandonMOsRequest(BaseModel):

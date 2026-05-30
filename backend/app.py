@@ -48,6 +48,7 @@ from fastapi.responses import JSONResponse
 
 from db_setup import init_db, test_connection
 from routers import abandoned_mo, nfld_schedule, wtby_schedule, local_fs
+from routers import nfld_autoschedule, wtby_autoschedule
 
 
 @asynccontextmanager
@@ -88,6 +89,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 app.include_router(nfld_schedule.router)
 app.include_router(wtby_schedule.router)
+app.include_router(nfld_autoschedule.router)
+app.include_router(wtby_autoschedule.router)
 app.include_router(abandoned_mo.router)
 # Local-mode routes: /local/download|upload + signed-URL shims. Harmless to
 # mount unconditionally — only operates on the data/ folder.

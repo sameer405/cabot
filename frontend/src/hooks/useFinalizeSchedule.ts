@@ -17,6 +17,7 @@ import { QUERY_KEY_MACHINE_REMAINING_CAPACITY } from './useMachineRemainingCapac
 import { getToken } from '../utils/helpers';
 import { FASTAPI_BASE_URL, getFastapiSite } from '../utils/fastapiConfig';
 import usePlannerIdentity from './usePlannerIdentity';
+import { PLANNER_IDENTITY_LABEL } from '../utils/constants';
 
 interface FinalizeSchedulePayload {
 	scheduledMOs: ScheduledMO[];
@@ -134,6 +135,7 @@ const useFinalizeSchedule = () => {
 						final_path: finalPath,
 						machine_id_list: machineIdList,
 						unscheduled_mos_path: unscheduledMosPath,
+						schedule_person: PLANNER_IDENTITY_LABEL[identity],
 					},
 					{
 						headers: {

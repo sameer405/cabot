@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Set
 import pandas as pd
 
 from services.artifact_client import get_artifact_file
+from services.time_utils import vermont_now_str
 
 
 # Event types that are not real MOs — they are inserted by the recipe itself and
@@ -224,6 +225,68 @@ def derive_shared_queue(
         df_new_queue = df_kept.reset_index(drop=True)
 
     return df_new_queue
+
+
+def stamp_manual_log(
+    df_edited_mine: pd.DataFrame,
+    df_final_current: Optional[pd.DataFrame],
+    person: Optional[str],
+) -> pd.DataFrame:
+    """Stamp the schedule-log trail on a planner's edited rows.
+
+    A MO that is newly placed on the caller's machines, or moved to a different
+    machine vs the current final, is treated as a fresh manual action:
+        schedule_logic='manual', schedule_person=<person>, schedule_time=<Vermont now>.
+
+    A MO that is unchanged (same machine as before) keeps its existing log —
+    so an auto-scheduled MO that's just re-finalized stays step_N with its
+    original person/time. Returns a copy with the three log columns present.
+    """
+    df = df_edited_mine.copy()
+    if df.empty:
+        for col in ("schedule_logic", "schedule_person", "schedule_time"):
+            if col not in df.columns:
+                df[col] = pd.Series(dtype="object")
+        return df
+
+    for col in ("schedule_logic", "schedule_person", "schedule_time"):
+        if col not in df.columns:
+            df[col] = pd.NA
+
+    # Build "MO -> its prior log + machine" from the current final's run rows.
+    prev: Dict[str, Dict] = {}
+    if df_final_current is not None and not df_final_current.empty and "mo" in df_final_current.columns:
+        runs = df_final_current
+        if "event_type" in runs.columns:
+            runs = runs[~runs["event_type"].fillna("run").isin(_NON_MO_EVENT_TYPES)]
+        runs = runs.drop_duplicates(subset=["mo"], keep="first")
+        for _, r in runs.iterrows():
+            prev[str(r["mo"]).strip()] = {
+                "machine_id": str(r.get("machine_id")),
+                "schedule_logic": r.get("schedule_logic"),
+                "schedule_person": r.get("schedule_person"),
+                "schedule_time": r.get("schedule_time"),
+            }
+
+    now = vermont_now_str()
+
+    def _stamp(row):
+        mo = str(row["mo"]).strip()
+        machine = str(row.get("machine_id"))
+        before = prev.get(mo)
+        if before is not None and before["machine_id"] == machine:
+            # Unchanged placement — keep the original log.
+            row["schedule_logic"] = before["schedule_logic"]
+            row["schedule_person"] = before["schedule_person"]
+            row["schedule_time"] = before["schedule_time"]
+        else:
+            # Newly placed or moved by hand this finalize.
+            row["schedule_logic"] = "manual"
+            row["schedule_person"] = person
+            row["schedule_time"] = now
+        return row
+
+    return df.apply(_stamp, axis=1)
 
 
 def build_conflict_response(conflicts: List[Dict]) -> Dict:
