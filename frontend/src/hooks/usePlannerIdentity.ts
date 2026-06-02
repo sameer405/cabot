@@ -7,6 +7,7 @@ import {
 	WTBY_EDITABLE_BY,
 } from '../utils/constants';
 import { ScheduleSite } from '../utils/scheduleLocation';
+import useVacation, { VacationCoverage } from './useVacation';
 
 // ─── Module-level state ─────────────────────────────────────────────────────
 //
@@ -53,6 +54,8 @@ export interface UsePlannerIdentityResult {
 	canEnterEditMode: (site: ScheduleSite) => boolean;
 	/** Of the given machine ids, which ones is the current identity allowed to edit? */
 	getMyMachineIdList: (site: ScheduleSite, allMachineIds: string[]) => string[];
+	/** Active vacation coverage, or null. Drives the read-only / cover-all override. */
+	vacationCoverage: VacationCoverage | null;
 }
 
 export const usePlannerIdentity = (): UsePlannerIdentityResult => {
@@ -61,6 +64,10 @@ export const usePlannerIdentity = (): UsePlannerIdentityResult => {
 	// stay stable and consumers can safely place them in useEffect deps.
 	const [identity, setIdentityLocal] = useState<PlannerIdentity | null>(() => _identity);
 	const [isModalOpen, setModalOpenLocal] = useState<boolean>(() => _modalOpen);
+
+	// Vacation coverage (F2): while one planner is away, the other covers ALL
+	// machines (both sites) and the vacationing one is read-only everywhere.
+	const { coverage } = useVacation();
 
 	useEffect(() => {
 		const onChange = () => {
@@ -100,6 +107,12 @@ export const usePlannerIdentity = (): UsePlannerIdentityResult => {
 	const canEditMachine = useCallback(
 		(machineId: string, site: ScheduleSite): boolean => {
 			if (!identity || identity === 'other') return false;
+			// Vacation override: the vacationing planner is read-only everywhere; the
+			// covering planner can edit ALL machines on BOTH sites.
+			if (coverage) {
+				if (identity === coverage.onVacation) return false;
+				if (identity === coverage.covering) return true;
+			}
 			if (site === ScheduleSite.Waterbury) {
 				return WTBY_EDITABLE_BY.includes(identity);
 			}
@@ -109,17 +122,22 @@ export const usePlannerIdentity = (): UsePlannerIdentityResult => {
 			}
 			return false;
 		},
-		[identity],
+		[identity, coverage],
 	);
 
 	const canEnterEditMode = useCallback(
 		(site: ScheduleSite): boolean => {
 			if (!identity || identity === 'other') return false;
+			// Vacation override (see canEditMachine).
+			if (coverage) {
+				if (identity === coverage.onVacation) return false;
+				if (identity === coverage.covering) return true;
+			}
 			if (site === ScheduleSite.Waterbury) return WTBY_EDITABLE_BY.includes(identity);
 			if (site === ScheduleSite.Northfield) return identity === 'kari' || identity === 'mark';
 			return false;
 		},
-		[identity],
+		[identity, coverage],
 	);
 
 	const getMyMachineIdList = useCallback(
@@ -139,6 +157,7 @@ export const usePlannerIdentity = (): UsePlannerIdentityResult => {
 		canEditMachine,
 		canEnterEditMode,
 		getMyMachineIdList,
+		vacationCoverage: coverage,
 	};
 };
 

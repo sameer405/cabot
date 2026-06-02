@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, Suspense, useDeferredValue, useCal
 import { Box, Typography, Button, keyframes } from '@mui/material';
 import { DragDropContext, DragStart, DropResult, DragUpdate } from '@hello-pangea/dnd';
 import usePredictionResults, { QUERY_KEY_PREDICTION_RESULTS } from '../../hooks/usePredictionResults';
+import useMachineList from '../../hooks/useMachineList';
 import useUnscheduledMos, { QUERY_KEY_UNSCHEDULED_MOS } from '../../hooks/useUnscheduledMos';
 import useMachineRemainingCapacity from '../../hooks/useMachineRemainingCapacity';
 import useSaveSchedule from '../../hooks/useSaveSchedule';
@@ -85,6 +86,9 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const queryClient = useQueryClient();
 
 	const { data: predictionData, isPending, error, refetch } = usePredictionResults(shuffleMode);
+	// Full machine roster from df_machine.csv — used to surface machines that
+	// currently carry no MOs (F1). The schedule CSVs alone omit them.
+	const { data: machineListData } = useMachineList();
 	const { data: unscheduledMosData, isPending: isUnscheduledMosPending } = useUnscheduledMos();
 	const {
 		data: machineRemainingCapacityData,
@@ -454,6 +458,22 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		update(predictionData);
 	}, [predictionData]);
 
+	// F1: union the full machine roster (df_machine.csv) into `machines` so every
+	// machine for the site shows up — including ones the sync dropped because all
+	// their MOs finished. These extra rows carry no MOs and render as empty,
+	// droppable rows so a planner can add MOs to them. Pure display — no CSV write.
+	// Depends on predictionData too: update() resets `machines` to the schedule-
+	// derived set on each refresh, so we must re-append the empty machines after.
+	useEffect(() => {
+		if (!machineListData || machineListData.length === 0) return;
+		setMachines((prev) => {
+			const have = new Set(prev.map((m) => m.id));
+			const additions = machineListData.filter((m) => !have.has(m.id));
+			if (additions.length === 0) return prev;
+			return [...prev, ...additions];
+		});
+	}, [machineListData, predictionData]);
+
 	// Update queueMOs when unscheduled MOs data changes
 	useEffect(() => {
 		if (unscheduledMOs.length > 0) {
@@ -711,12 +731,52 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 
 	// Memoize visible machines - include remaining capacity sorting behavior
 	const visibleMachines = useMemo(() => {
-		// Only keep machines that have at least one MO matching current scheduled filters.
+		// Machines that have at least one MO matching the current scheduled filters.
 		const visibleMachineIds = new Set(
 			visibleMOs.filter((item) => item.matchesFilter !== false).map((item) => item.mo.machineId),
 		);
+		// Machines that currently carry NO MOs at all. The schedule CSV omits these,
+		// but df_machine.csv (unioned into `machines`) still lists them. They must
+		// stay visible so a planner can drop new MOs onto them (F1). MO-level content
+		// filters (style/color/size/priority/search-on-MO) can't apply to a machine
+		// with no MOs, so empty machines are gated only by machine-level filters.
+		const machinesWithAnyMO = new Set(scheduledMOs.map((mo) => mo.machineId));
+		const selectedMachineSet = selectedMachines.length > 0 ? new Set(selectedMachines) : null;
+		const selectedLocationSet = selectedLocations.length > 0 ? new Set(selectedLocations) : null;
+		const scheduledSearchTerm = deferredScheduledSearch.trim().toLowerCase();
 
-		let filteredMachines = machines.filter((m) => visibleMachineIds.has(m.id));
+		const emptyMachinePassesFilters = (m: Machine): boolean => {
+			if (selectedLocationSet && !selectedLocationSet.has((m.facility ?? '') as ScheduleFacilityCode)) {
+				return false;
+			}
+			if (selectedMachineSet && !selectedMachineSet.has(m.id)) return false;
+
+			const f = deferredScheduledFilter;
+			if (f.set !== 'all') {
+				const ms = m.set || '';
+				if (Array.isArray(f.set) ? !f.set.includes(ms) : ms !== f.set) return false;
+			}
+			if (f.machineConfig !== 'all') {
+				const mc = extractConfigPart(m.config);
+				if (Array.isArray(f.machineConfig) ? !f.machineConfig.includes(mc) : mc !== f.machineConfig) {
+					return false;
+				}
+			}
+			if (f.machineSeries !== 'all') {
+				const series = getMachineSeries(m.id);
+				if (Array.isArray(f.machineSeries) ? !f.machineSeries.includes(series) : series !== f.machineSeries) {
+					return false;
+				}
+			}
+			// A search term that targets MO fields shouldn't surface empty machines
+			// unless the term matches the machine id itself.
+			if (scheduledSearchTerm && !m.id.toLowerCase().includes(scheduledSearchTerm)) return false;
+			return true;
+		};
+
+		let filteredMachines = machines.filter((m) =>
+			machinesWithAnyMO.has(m.id) ? visibleMachineIds.has(m.id) : emptyMachinePassesFilters(m),
+		);
 
 		// Multi-user "My Machines" filter: when the toggle is on, only show machines
 		// the current planner can edit. Hidden entirely (not greyed) per request.
@@ -739,6 +799,11 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	}, [
 		machines,
 		visibleMOs,
+		scheduledMOs,
+		selectedMachines,
+		selectedLocations,
+		deferredScheduledSearch,
+		deferredScheduledFilter,
 		machineRemainingCapacityMap,
 		machineCapacitySortOrder,
 		myMachinesOnly,

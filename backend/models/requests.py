@@ -45,6 +45,25 @@ class AutoScheduleRequest(BaseModel):
     )
 
 
+class VacationRequest(BaseModel):
+    """Payload for POST /api/v1/vacation.
+
+    Declares that a planner is on vacation for a date range. While today falls
+    in [start_date, end_date], the OTHER planner gains edit rights over ALL
+    machines (both factories) and the vacationing planner becomes read-only.
+    """
+
+    person: str = Field(..., description="Planner on vacation: 'kari' or 'mark'.")
+    start_date: str = Field(..., description="Vacation start, inclusive (YYYY-MM-DD).")
+    end_date: str = Field(..., description="Vacation end, inclusive (YYYY-MM-DD).")
+
+
+class VacationClearRequest(BaseModel):
+    """Payload for DELETE /api/v1/vacation — cancel a planner's vacation."""
+
+    person: str = Field(..., description="Planner whose vacation to clear: 'kari' or 'mark'.")
+
+
 class AbandonMOsRequest(BaseModel):
     """Payload for POST /api/v1/mo/abandon.
 

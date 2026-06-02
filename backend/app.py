@@ -46,9 +46,16 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from db_setup import init_db, test_connection
-from routers import abandoned_mo, nfld_schedule, wtby_schedule, local_fs
+# The abandoned-MO feature and db_setup pull in the platform SQL Server stack
+# (SQLAlchemy 2.0+, pymssql). LOCAL_MODE never touches the DB, so skip the
+# entire DB import chain to keep the local stack runnable without those deps.
+_LOCAL_MODE = os.environ.get("LOCAL_MODE") == "1"
+if not _LOCAL_MODE:
+    from db_setup import init_db, test_connection
+    from routers import abandoned_mo
+from routers import nfld_schedule, wtby_schedule, local_fs
 from routers import nfld_autoschedule, wtby_autoschedule
+from routers import vacation
 
 
 @asynccontextmanager
@@ -91,7 +98,9 @@ app.include_router(nfld_schedule.router)
 app.include_router(wtby_schedule.router)
 app.include_router(nfld_autoschedule.router)
 app.include_router(wtby_autoschedule.router)
-app.include_router(abandoned_mo.router)
+if not _LOCAL_MODE:
+    app.include_router(abandoned_mo.router)
+app.include_router(vacation.router)
 # Local-mode routes: /local/download|upload + signed-URL shims. Harmless to
 # mount unconditionally — only operates on the data/ folder.
 app.include_router(local_fs.router)
@@ -110,6 +119,8 @@ async def db_health():
     On failure: returns `{"status": "error", "message": ..., "diagnostics": {...}}`
     so operators can see what's misconfigured.
     """
+    if os.environ.get("LOCAL_MODE") == "1":
+        return {"status": "skipped", "message": "LOCAL_MODE: no DB configured"}
     result = test_connection()
     if result.get("status") == "connected":
         return {"status": "connected"}

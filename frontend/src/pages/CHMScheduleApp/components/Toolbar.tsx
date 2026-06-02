@@ -1,12 +1,13 @@
 import React from 'react';
 import { CircularProgress, Tooltip, Menu, MenuItem, ListItemText, Box } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { Save, RotateCcw, TrendingDown, Edit, Eye, CheckCircle, Lock, CalendarClock, ChevronDown, Undo2, User } from 'lucide-react';
+import { Save, RotateCcw, TrendingDown, Edit, Eye, CheckCircle, Lock, CalendarClock, ChevronDown, Undo2, User, Palmtree } from 'lucide-react';
 import { Changeovers, ScheduleFacilityCode, ScheduleSite, SchedulePageLocation } from '../types';
 import { TOOLBAR_MESSAGES } from './toolbarMessages';
 import { AutoScheduleMode } from '../../../hooks/useAutoSchedule';
 import usePlannerIdentity from '../../../hooks/usePlannerIdentity';
 import { PLANNER_IDENTITY_LABEL } from '../../../utils/constants';
+import VacationDialog from './VacationDialog';
 
 const VIOLET = '#7c3aed';
 
@@ -89,7 +90,8 @@ const Toolbar: React.FC<ToolbarProps> = ({
 	// Planner identity — drives Edit-Mode gating and the chip below.
 	// If scheduleLocation is undefined (Toolbar used outside a site route), fall back to original
 	// no-gating behaviour so legacy contexts keep working.
-	const { identity, canEnterEditMode, openModal: openIdentityModal } = usePlannerIdentity();
+	const { identity, canEnterEditMode, openModal: openIdentityModal, vacationCoverage } = usePlannerIdentity();
+	const [vacationOpen, setVacationOpen] = React.useState(false);
 	const canEdit = scheduleLocation ? canEnterEditMode(scheduleLocation) : true;
 	const plannerLabel = identity ? PLANNER_IDENTITY_LABEL[identity] : '—';
 	const editModeTooltip = (() => {
@@ -412,6 +414,47 @@ const Toolbar: React.FC<ToolbarProps> = ({
 				</div>
 
 				<div className='flex items-center gap-3'>
+					{/* Vacation coverage indicator — shows when a vacation override is active */}
+					{vacationCoverage && (identity === 'kari' || identity === 'mark') && (
+						<Tooltip
+							title={
+								identity === vacationCoverage.onVacation
+									? `You're marked on vacation — view-only. ${PLANNER_IDENTITY_LABEL[vacationCoverage.covering]} is covering all machines.`
+									: `${PLANNER_IDENTITY_LABEL[vacationCoverage.onVacation]} is on vacation — you have edit access to all machines (both factories).`
+							}
+							arrow
+						>
+							<div
+								className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+									identity === vacationCoverage.onVacation
+										? 'bg-slate-100 text-slate-600 border-slate-200'
+										: 'bg-amber-50 text-amber-700 border-amber-300'
+								}`}
+							>
+								<Palmtree size={13} className='shrink-0' />
+								<span className='whitespace-nowrap'>
+									{identity === vacationCoverage.onVacation
+										? 'On vacation · view-only'
+										: `Covering ${PLANNER_IDENTITY_LABEL[vacationCoverage.onVacation]}`}
+								</span>
+							</div>
+						</Tooltip>
+					)}
+
+					{/* Discreet Vacation Mode entry — only for Kari/Mark */}
+					{(identity === 'kari' || identity === 'mark') && (
+						<Tooltip title='Vacation Mode — hand machines to the other planner while away' arrow>
+							<button
+								type='button'
+								onClick={() => setVacationOpen(true)}
+								aria-label='Vacation Mode'
+								className='flex items-center justify-center h-9 w-9 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer'
+							>
+								<Palmtree size={16} />
+							</button>
+						</Tooltip>
+					)}
+
 					{/* Planner identity chip — click to open the switch modal */}
 					<Tooltip title='Click to switch planner identity' arrow>
 						<button
@@ -461,6 +504,8 @@ const Toolbar: React.FC<ToolbarProps> = ({
 					</Tooltip>
 				</div>
 			</div>
+
+			<VacationDialog open={vacationOpen} onClose={() => setVacationOpen(false)} />
 		</div>
 	);
 };

@@ -44,6 +44,18 @@ const AddToMachineButton: React.FC<AddToMachineButtonProps> = ({
 		return map;
 	}, [scheduledMOs, selectedSkuSet]);
 
+	// Machines that currently carry at least one MO. The rest are "empty" — they
+	// come from df_machine.csv (F1) and otherwise have no rows in the schedule.
+	const machinesWithMO = useMemo(() => new Set(scheduledMOs.map((mo) => mo.machineId)), [scheduledMOs]);
+
+	// Sort options by machine id (numeric-aware) so empty machines land in their
+	// natural alphabetical position instead of being appended at the very end —
+	// otherwise Kari can't find them in the list.
+	const sortedMachines = useMemo(
+		() => [...machines].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true })),
+		[machines],
+	);
+
 	const handleOpen = () => {
 		if (selectedMOs.size > 0) {
 			setOpen(true);
@@ -133,8 +145,8 @@ const AddToMachineButton: React.FC<AddToMachineButtonProps> = ({
 
 					{/* Machine Selection */}
 					<Autocomplete
-						options={machines}
-						value={machines.find((machine) => machine.id === selectedMachineId) ?? null}
+						options={sortedMachines}
+						value={sortedMachines.find((machine) => machine.id === selectedMachineId) ?? null}
 						onChange={(_event, value) => setSelectedMachineId(value?.id ?? '')}
 						isOptionEqualToValue={(option, value) => option.id === value.id}
 						getOptionLabel={(option) => `${option.id} - ${option.facility}`}
@@ -164,9 +176,19 @@ const AddToMachineButton: React.FC<AddToMachineButtonProps> = ({
 								}}
 							>
 								<Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-								<Typography variant='body1' sx={{ fontWeight: 600 }}>
-									{machine.id}
-								</Typography>
+								<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+									<Typography variant='body1' sx={{ fontWeight: 600 }}>
+										{machine.id}
+									</Typography>
+									{!machinesWithMO.has(machine.id) && (
+										<Chip
+											size='small'
+											variant='outlined'
+											label='empty'
+											sx={{ height: 18, fontSize: '0.65rem', color: 'text.secondary' }}
+										/>
+									)}
+								</Box>
 								<Typography variant='caption' color='text.secondary'>
 									{machine.facility} - {machine.config}
 								</Typography>
