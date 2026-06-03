@@ -81,7 +81,7 @@ const pulseAnimation = keyframes`
  *               diagonal-stripe downtime, emerald printed badge. (Default — shipped 2026-05-28.)
  *   'classic' — original 5-line cards, dropdown view-mode selector, no weekend shading.
  */
-const GANTT_DESIGN_VARIANT: 'new' | 'classic' = 'new';
+const GANTT_DESIGN_VARIANT: 'new' | 'classic' = 'classic';
 
 // Type for parsed CSV row
 type CSVRow = Record<string, string>;
