@@ -40,6 +40,9 @@ interface FilterModalProps {
 	title?: string;
 	showRemainingCapacityFilter?: boolean;
 	placement?: 'bottom-start' | 'bottom-end' | 'bottom';
+	/** Multi-user "My Machines" view-scope toggle. Only rendered when both props are set. */
+	myMachinesOnly?: boolean;
+	onToggleMyMachinesOnly?: () => void;
 }
 
 const FilterModal: React.FC<FilterModalProps> = ({
@@ -54,6 +57,8 @@ const FilterModal: React.FC<FilterModalProps> = ({
 	title = 'Filter Options',
 	showRemainingCapacityFilter = false,
 	placement = 'bottom-start',
+	myMachinesOnly = false,
+	onToggleMyMachinesOnly,
 }) => {
 	const theme = useTheme();
 	const [tempFilter, setTempFilter] = useState<QueueFilter>(queueFilter);
@@ -248,8 +253,8 @@ const FilterModal: React.FC<FilterModalProps> = ({
 								</div>
 
 								{/* Content */}
-								<div className='p-6 overflow-y-auto flex-1'>
-									<Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+								<div className='px-6 py-4 overflow-y-auto flex-1'>
+									<Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
 										{/* Machine Filters Section */}
 										<Typography
 											variant='caption'
@@ -264,6 +269,93 @@ const FilterModal: React.FC<FilterModalProps> = ({
 										>
 											Machine Filters
 										</Typography>
+
+										{/* My Machines view-scope toggle — applies INSTANTLY (unlike other filters
+										    in this modal which stage until Apply). It's a global view-scope
+										    control, not a row filter, so it bypasses tempFilter. */}
+										{onToggleMyMachinesOnly && (
+											<Box>
+												<Typography
+													variant='caption'
+													sx={{
+														display: 'block',
+														color: 'text.secondary',
+														fontSize: '0.7rem',
+														mb: 0.5,
+													}}
+												>
+													View scope
+												</Typography>
+												<Box
+													sx={{
+														display: 'flex',
+														backgroundColor: theme.palette.grey[100],
+														border: `1px solid ${theme.palette.divider}`,
+														borderRadius: 1.5,
+														p: '3px',
+													}}
+												>
+													<Box
+														component='button'
+														type='button'
+														onClick={() => !myMachinesOnly && onToggleMyMachinesOnly()}
+														sx={{
+															flex: 1,
+															border: 'none',
+															backgroundColor: myMachinesOnly
+																? theme.palette.primary.main
+																: 'transparent',
+															color: myMachinesOnly
+																? theme.palette.primary.contrastText
+																: theme.palette.text.secondary,
+															fontSize: '0.8rem',
+															fontWeight: myMachinesOnly ? 600 : 500,
+															py: 0.75,
+															borderRadius: 1,
+															cursor: myMachinesOnly ? 'default' : 'pointer',
+															transition: 'all 0.15s ease',
+															'&:hover': {
+																color: myMachinesOnly
+																	? theme.palette.primary.contrastText
+																	: theme.palette.text.primary,
+															},
+														}}
+														aria-pressed={myMachinesOnly}
+													>
+														My machines
+													</Box>
+													<Box
+														component='button'
+														type='button'
+														onClick={() => myMachinesOnly && onToggleMyMachinesOnly()}
+														sx={{
+															flex: 1,
+															border: 'none',
+															backgroundColor: !myMachinesOnly
+																? theme.palette.primary.main
+																: 'transparent',
+															color: !myMachinesOnly
+																? theme.palette.primary.contrastText
+																: theme.palette.text.secondary,
+															fontSize: '0.8rem',
+															fontWeight: !myMachinesOnly ? 600 : 500,
+															py: 0.75,
+															borderRadius: 1,
+															cursor: !myMachinesOnly ? 'default' : 'pointer',
+															transition: 'all 0.15s ease',
+															'&:hover': {
+																color: !myMachinesOnly
+																	? theme.palette.primary.contrastText
+																	: theme.palette.text.primary,
+															},
+														}}
+														aria-pressed={!myMachinesOnly}
+													>
+														All machines
+													</Box>
+												</Box>
+											</Box>
+										)}
 
 										<Autocomplete
 											multiple
@@ -290,53 +382,47 @@ const FilterModal: React.FC<FilterModalProps> = ({
 											sx={baseAutocompleteSx}
 										/>
 
-										<Autocomplete
-											multiple
-											size='small'
-											options={filterOptions.sets}
-											value={getFilterArray(tempFilter.set)}
-											onChange={(_event, value) => handleFilterChange('set', value)}
-											disableCloseOnSelect
-											slotProps={autocompleteSlotProps}
-											renderInput={(params) => <TextField {...params} label='Set' />}
-											sx={baseAutocompleteSx}
-										/>
+										{/* Set + Machine Config sit side-by-side to keep the modal compact. */}
+										<Box sx={{ display: 'flex', gap: 1.5 }}>
+											<Autocomplete
+												multiple
+												size='small'
+												options={filterOptions.sets}
+												value={getFilterArray(tempFilter.set)}
+												onChange={(_event, value) => handleFilterChange('set', value)}
+												disableCloseOnSelect
+												slotProps={autocompleteSlotProps}
+												renderInput={(params) => <TextField {...params} label='Set' />}
+												sx={{ ...baseAutocompleteSx, flex: 1 }}
+											/>
 
-										<Autocomplete
-											multiple
-											size='small'
-											options={filterOptions.machineConfigs}
-											value={getFilterArray(tempFilter.machineConfig)}
-											onChange={(_event, value) => handleFilterChange('machineConfig', value)}
-											disableCloseOnSelect
-											slotProps={autocompleteSlotProps}
-											renderInput={(params) => <TextField {...params} label='Machine Config' />}
-											sx={baseAutocompleteSx}
-										/>
+											<Autocomplete
+												multiple
+												size='small'
+												options={filterOptions.machineConfigs}
+												value={getFilterArray(tempFilter.machineConfig)}
+												onChange={(_event, value) => handleFilterChange('machineConfig', value)}
+												disableCloseOnSelect
+												slotProps={autocompleteSlotProps}
+												renderInput={(params) => <TextField {...params} label='Machine Config' />}
+												sx={{ ...baseAutocompleteSx, flex: 1 }}
+											/>
+										</Box>
 
 										{/* SKU Filters Section */}
-										<Box
+										<Typography
+											variant='caption'
 											sx={{
-												mt: 1,
-												mb: 0.5,
-												pt: 1,
-												borderTop: 1,
-												borderColor: 'divider',
+												color: 'text.secondary',
+												fontWeight: 600,
+												textTransform: 'uppercase',
+												letterSpacing: 0.5,
+												fontSize: '0.7rem',
+												mt: 0.5,
 											}}
 										>
-											<Typography
-												variant='caption'
-												sx={{
-													color: 'text.secondary',
-													fontWeight: 600,
-													textTransform: 'uppercase',
-													letterSpacing: 0.5,
-													fontSize: '0.7rem',
-												}}
-											>
-												SKU Filters
-											</Typography>
-										</Box>
+											SKU Filters
+										</Typography>
 
 										<Autocomplete
 											multiple

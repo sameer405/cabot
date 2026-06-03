@@ -134,6 +134,10 @@ const useFinalizeSchedule = () => {
 						final_path: finalPath,
 						machine_id_list: machineIdList,
 						unscheduled_mos_path: unscheduledMosPath,
+						// Layer 3: backend releases all of this planner's claims after a
+						// successful finalize. Identity comes from the same usePlannerIdentity
+						// store the rest of the multi-user code uses.
+						planner_id: identity,
 					},
 					{
 						headers: {

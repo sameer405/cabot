@@ -40,9 +40,6 @@ interface ToolbarProps {
 	onToggleLocation: (facility: ScheduleFacilityCode) => void;
 	/** When set (Northfield / Waterbury tab), the location row is hidden; facility is implied by the route. */
 	scheduleLocation?: SchedulePageLocation;
-	/** Multi-user "My Machines" toggle. When true, only the current planner's machines are visible. */
-	myMachinesOnly?: boolean;
-	onToggleMyMachinesOnly?: () => void;
 }
 
 const getStepLabel = (mode: AutoScheduleMode | null): string => {
@@ -73,8 +70,6 @@ const Toolbar: React.FC<ToolbarProps> = ({
 	selectedLocations,
 	onToggleLocation,
 	scheduleLocation,
-	myMachinesOnly = false,
-	onToggleMyMachinesOnly,
 }) => {
 	const toolbarBusy = isSaving || isFinalizing || isResetting || isAutoScheduling || isLoadingIntermediateSchedule;
 
@@ -333,38 +328,6 @@ const Toolbar: React.FC<ToolbarProps> = ({
 							/>
 						</MenuItem>
 					</Menu>
-
-					{/* "My Machines" toggle — only for Kari/Mark; hides non-owned machine rows */}
-					{(identity === 'kari' || identity === 'mark') && onToggleMyMachinesOnly && (
-						<Tooltip
-							title={
-								myMachinesOnly
-									? `Showing only ${PLANNER_IDENTITY_LABEL[identity]}'s machines. Click to show all.`
-									: `Click to hide other planners' machines.`
-							}
-							arrow
-						>
-							<button
-								type='button'
-								onClick={onToggleMyMachinesOnly}
-								disabled={toolbarBusy}
-								className={`flex items-center gap-2 px-3 py-2 rounded-lg font-medium text-sm transition-colors ml-2 ${
-									myMachinesOnly
-										? 'bg-amber-500 text-white hover:bg-amber-600'
-										: 'bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200'
-								} ${toolbarBusy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-								aria-pressed={myMachinesOnly}
-							>
-								<User size={14} className='shrink-0' />
-								<span>My Machines</span>
-								<span
-									className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${
-										myMachinesOnly ? 'bg-white' : 'bg-gray-400'
-									}`}
-								/>
-							</button>
-						</Tooltip>
-					)}
 
 					{!scheduleLocation && (
 						<div className='flex items-center gap-2 ml-2'>

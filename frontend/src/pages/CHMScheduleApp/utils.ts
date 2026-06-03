@@ -817,6 +817,32 @@ export const getBorderColor = (event_type: string | undefined, priority: number)
 	}
 };
 
+/**
+ * SIMULATION ONLY — until the backend wires `printed` from machine sync.
+ * Flag the earliest ~fraction of run-type MOs per machine as printed, since artisans
+ * print the orders that are about to start. Mutates and returns the input array.
+ * Delete this helper (and its caller in CHMScheduleApp) once `mo.printed` is real.
+ */
+export const applyPrintedSimulation = (mos: ScheduledMO[], fraction = 0.2): ScheduledMO[] => {
+	if (mos.length === 0) return mos;
+	const byMachine = new Map<string, ScheduledMO[]>();
+	for (const mo of mos) {
+		if (isDowntimeOrChangeover(mo.event_type)) continue;
+		const list = byMachine.get(mo.machineId) ?? [];
+		list.push(mo);
+		byMachine.set(mo.machineId, list);
+	}
+	const toMark = new Set<string>();
+	for (const list of byMachine.values()) {
+		list.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+		const count = Math.max(1, Math.floor(list.length * fraction));
+		for (let i = 0; i < count && i < list.length; i++) {
+			toMark.add(list[i].id);
+		}
+	}
+	return mos.map((mo) => (toMark.has(mo.id) ? { ...mo, printed: true } : mo));
+};
+
 // Check if an MO is downtime or changeover
 export const isDowntimeOrChangeover = (event_type: string | undefined): boolean => {
 	if (!event_type) return false;

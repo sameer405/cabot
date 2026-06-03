@@ -21,6 +21,14 @@ class FinalizeScheduleRequest(BaseModel):
         default=None,
         description="Shared unscheduled MOs CSV path. Required when machine_id_list is non-empty.",
     )
+    planner_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Planner identity ('kari' | 'mark'). When provided, the route releases "
+            "all of this planner's Layer 3 claims in the facility after a successful "
+            "finalize. Optional for backward compatibility."
+        ),
+    )
 
 
 class AbandonMOsRequest(BaseModel):
