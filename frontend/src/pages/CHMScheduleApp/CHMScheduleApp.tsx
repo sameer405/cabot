@@ -42,7 +42,6 @@ import {
 	calculateChangeoverStats,
 	getMachineSeries,
 	isDowntimeOrChangeover,
-	applyPrintedSimulation,
 } from './utils';
 import Header from './components/Header';
 import Toolbar from './components/Toolbar';
@@ -475,10 +474,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			? transformedData.scheduledMOs.filter((mo) => !isDowntimeOrChangeover(mo.event_type))
 			: transformedData.scheduledMOs;
 
-		// SIMULATION — flag first 20% per machine as printed until backend wires the real flag.
-		const withSimulatedPrinted = applyPrintedSimulation(filteredMOs, 0.2);
-
-		setScheduledMOs(withSimulatedPrinted);
+		setScheduledMOs(filteredMOs);
 		setMachines(transformedData.machines);
 
 		const today = new Date();
