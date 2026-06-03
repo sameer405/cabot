@@ -1,7 +1,7 @@
 import React, { useMemo, useCallback } from 'react';
 import { Box, Checkbox } from '@mui/material';
 import { DraggableProvided, DraggableStateSnapshot } from '@hello-pangea/dnd';
-import { Lock } from 'lucide-react';
+import { Lock, Printer } from 'lucide-react';
 import { ScheduledMO } from '../types';
 import { getBorderColor, isDowntimeOrChangeover as checkIsDowntimeOrChangeover } from '../utils';
 import MOTooltip from './MOTooltip';
@@ -26,6 +26,16 @@ interface MOBlockProps {
 	orderedVisibleIds?: string[];
 	/** When true, MO is excluded by scheduled filters but still mounted (display: none) for layout stability. */
 	filterHidden?: boolean;
+	/** Visual variant — 'classic' is the legacy 5-line pill; 'new' is a single-line pill with category bar + signal states. */
+	designVariant?: 'classic' | 'new';
+	/** Pill height in px (used in 'new' variant; classic ignores). */
+	blockHeight?: number;
+	/** Downtime band height in px (used in 'new' variant; classic ignores). */
+	downtimeHeight?: number;
+	/** Top offset for the pill within the row container. */
+	blockTop?: number;
+	/** Layer 3: when true, the block has an in-flight claim acquire — renders an amber outline + pulse. */
+	pendingClaim?: boolean;
 	onMOClick: (
 		mo: ScheduledMO,
 		event?: React.MouseEvent,
@@ -38,6 +48,87 @@ interface MOBlockProps {
 	) => void;
 	formatDate: (date: Date) => string;
 }
+
+const EMERALD_FOLD = '#10B981';
+const EMERALD_BADGE_BG = '#ECFDF5';
+const EMERALD_BADGE_TEXT = '#047857';
+const EMERALD_BADGE_BORDER = '#A7F3D0';
+
+/** Top-left corner fold + width-responsive badge marking a printed MO. */
+const PrintedIndicator: React.FC<{ width: number }> = React.memo(({ width }) => {
+	if (width < 40) return null;
+	let badge: React.ReactNode = null;
+	if (width >= 140) {
+		badge = (
+			<div
+				style={{
+					position: 'absolute',
+					top: 4,
+					right: 4,
+					display: 'flex',
+					alignItems: 'center',
+					gap: 4,
+					padding: '2px 6px',
+					backgroundColor: EMERALD_BADGE_BG,
+					border: `1px solid ${EMERALD_BADGE_BORDER}`,
+					color: EMERALD_BADGE_TEXT,
+					fontSize: '0.6rem',
+					fontWeight: 700,
+					letterSpacing: '0.05em',
+					borderRadius: 999,
+					lineHeight: 1,
+					zIndex: 2,
+				}}
+				title='This MO has been printed for the shop floor'
+			>
+				<Printer size={10} strokeWidth={2.5} />
+				PRINTED
+			</div>
+		);
+	} else if (width >= 70) {
+		badge = (
+			<div
+				style={{
+					position: 'absolute',
+					top: 4,
+					right: 4,
+					width: 20,
+					height: 20,
+					borderRadius: '50%',
+					backgroundColor: EMERALD_BADGE_BG,
+					border: `1px solid ${EMERALD_BADGE_BORDER}`,
+					color: EMERALD_BADGE_TEXT,
+					display: 'flex',
+					alignItems: 'center',
+					justifyContent: 'center',
+					zIndex: 2,
+				}}
+				title='Printed'
+			>
+				<Printer size={11} strokeWidth={2.5} />
+			</div>
+		);
+	} else {
+		badge = (
+			<div
+				style={{
+					position: 'absolute',
+					top: 6,
+					right: 6,
+					width: 8,
+					height: 8,
+					borderRadius: '50%',
+					backgroundColor: EMERALD_FOLD,
+					boxShadow: '0 0 0 1.5px white',
+					zIndex: 2,
+				}}
+				title='Printed'
+			/>
+		);
+	}
+	return badge;
+});
+PrintedIndicator.displayName = 'PrintedIndicator';
 
 const MOBlock: React.FC<MOBlockProps> = ({
 	mo,
@@ -58,10 +149,16 @@ const MOBlock: React.FC<MOBlockProps> = ({
 	isQueueDragging = false,
 	orderedVisibleIds = [],
 	filterHidden = false,
+	designVariant = 'classic',
+	blockHeight = 94,
+	downtimeHeight = 26,
+	blockTop = 6,
+	pendingClaim = false,
 	onMOClick,
 	onMOCheckboxToggle,
 	formatDate,
 }) => {
+	const isNew = designVariant === 'new';
 	const isSelected = selectedMOs.has(mo.id);
 	const disabled = mo.locked || isPast || !shuffleMode;
 
@@ -140,6 +237,281 @@ const MOBlock: React.FC<MOBlockProps> = ({
 		};
 		return mo.blockColor && isValidColor(mo.blockColor) ? mo.blockColor : '#808080';
 	}, [mo.blockColor]);
+
+	// NEW design — render downtime/changeover as a low-contrast diagonal-stripe band
+	// instead of a sibling block. Stripes read as structural negative space, not work.
+	if (isNew && isDowntimeOrChangeover) {
+		const stripeColor =
+			mo.event_type?.toLowerCase() === 'downtime'
+				? 'rgba(15, 23, 42, 0.12)' // neutral slate for downtime
+				: 'rgba(220, 38, 38, 0.18)'; // soft red for changeovers
+		const downtimeBand = (
+			<Box
+				ref={provided.innerRef}
+				{...(disabled || selectedMOs.size > 0 ? {} : provided.draggableProps)}
+				{...(disabled || selectedMOs.size > 0 ? {} : provided.dragHandleProps)}
+				onClick={handleClick}
+				sx={{
+					position: 'absolute',
+					top: blockTop + (blockHeight - downtimeHeight) / 2,
+					left: `${clampedLeft}px`,
+					width: `${Math.max(clampedWidth, 4)}px`,
+					height: downtimeHeight,
+					display: filterHidden ? 'none' : 'block',
+					backgroundImage: `repeating-linear-gradient(135deg, ${stripeColor}, ${stripeColor} 4px, transparent 4px, transparent 8px)`,
+					backgroundColor: 'rgba(248, 250, 252, 0.55)',
+					borderRadius: 2,
+					border: '1px dashed rgba(15, 23, 42, 0.15)',
+					cursor: disabled ? 'default' : 'pointer',
+					opacity: snapshot.isDragging
+						? 0.8
+						: shuffleMode && !isQueueDragging
+							? 0
+							: isPast
+								? 0.4
+								: 1,
+					visibility: shuffleMode && !isQueueDragging ? 'hidden' : 'visible',
+					pointerEvents: shuffleMode ? 'none' : 'auto',
+					filter: isPast ? 'blur(1px)' : 'none',
+					zIndex: snapshot.isDragging ? 20 : 5,
+					maxWidth: `${(numDays - clampedLeft / effectiveColumnWidth) * effectiveColumnWidth}px`,
+				}}
+			/>
+		);
+		if (shuffleMode) return downtimeBand;
+		return (
+			<MOTooltip
+			key={`${mo.id}-${mo.machineId}-${mo.startTime.getTime()}`}
+			mo={mo}
+			isCurrentlyDragging={isCurrentlyDragging}
+			isPast={isPast}
+			formatDate={formatDate}
+		>
+				{downtimeBand}
+			</MOTooltip>
+		);
+	}
+
+	// NEW design — full multi-line card with neutral fill, colored left-edge category bar,
+	// and signal states (selection / focus). Same content as classic; different styling.
+	if (isNew) {
+		const categoryColor = safeBlockColor; // SKU/event color carried only on the edge
+		const isFocused = selectedMO?.id === mo.id;
+		const newPill = (
+			<Box
+				ref={provided.innerRef}
+				{...(disabled || selectedMOs.size > 0 ? {} : provided.draggableProps)}
+				{...(disabled || selectedMOs.size > 0 ? {} : provided.dragHandleProps)}
+				onClick={handleClick}
+				sx={{
+					position: 'absolute',
+					top: blockTop,
+					left: `${clampedLeft}px`,
+					width: `${Math.max(clampedWidth, 4)}px`,
+					height: blockHeight,
+					display: filterHidden ? 'none' : 'flex',
+					flexDirection: 'column',
+					justifyContent: 'flex-start',
+					backgroundColor: '#FFFFFF',
+					borderRadius: 1.5,
+					boxSizing: 'border-box',
+					boxShadow: snapshot.isDragging
+						? '0 6px 14px rgba(15, 23, 42, 0.25)'
+						: pendingClaim
+							? '0 0 0 2px #F59E0B, 0 1px 2px rgba(15, 23, 42, 0.08)'
+							: isSelected
+								? '0 0 0 2px #4F46E5, 0 1px 2px rgba(15, 23, 42, 0.08)'
+								: isFocused
+									? '0 0 0 1.5px #4F46E5, 0 1px 2px rgba(15, 23, 42, 0.08)'
+									: '0 1px 2px rgba(15, 23, 42, 0.10)',
+					border: '1px solid rgba(15, 23, 42, 0.08)',
+					cursor: disabled ? 'not-allowed' : snapshot.isDragging ? 'grabbing' : 'grab',
+					transition: 'box-shadow 0.15s ease, transform 0.15s ease',
+					opacity: snapshot.isDragging ? 0.85 : isPast ? 0.55 : 1,
+					filter: isPast ? 'grayscale(0.4)' : 'none',
+					transform: snapshot.isDragging ? 'rotate(1deg)' : 'none',
+					animation: isDragging && pulseAnimation ? `${pulseAnimation} 1.5s infinite` : 'none',
+					maxWidth: `${(numDays - clampedLeft / effectiveColumnWidth) * effectiveColumnWidth}px`,
+					zIndex: snapshot.isDragging ? 20 : 10,
+					overflow: 'hidden',
+					'&:hover': mo.locked
+						? undefined
+						: {
+								boxShadow: '0 2px 6px rgba(15, 23, 42, 0.18)',
+								transform: 'translateY(-1px)',
+							},
+					// Colored left edge carries the SKU/event category — replaces the saturated full fill.
+					'&::before': {
+						content: '""',
+						position: 'absolute',
+						left: 0,
+						top: 0,
+						bottom: 0,
+						width: 6,
+						backgroundColor: categoryColor,
+						borderTopLeftRadius: 6,
+						borderBottomLeftRadius: 6,
+					},
+				}}
+			>
+				{shuffleMode && clampedWidth > 40 && (
+					<Checkbox
+						checked={isSelected}
+						onClick={handleCheckboxClick}
+						size='small'
+						sx={{
+							position: 'absolute',
+							top: 2,
+							left: 10,
+							padding: 0.5,
+							color: 'rgba(15, 23, 42, 0.45)',
+							zIndex: 1,
+							'&.Mui-checked': { color: '#4F46E5' },
+							'& .MuiSvgIcon-root': { fontSize: 16 },
+						}}
+					/>
+				)}
+				{clampedWidth > 30 && (
+					<div
+						style={{
+							width: '100%',
+							display: 'flex',
+							flexDirection: 'column',
+							paddingLeft: shuffleMode && clampedWidth > 40 ? '32px' : '14px',
+							paddingTop: '6px',
+							paddingBottom: '4px',
+							paddingRight: '8px',
+							lineHeight: 1.15,
+						}}
+					>
+						{/* MO number — primary identifier */}
+						<div
+							className='truncate'
+							style={{
+								width: '100%',
+								maxWidth: '100%',
+								overflow: 'hidden',
+								textOverflow: 'ellipsis',
+								whiteSpace: 'nowrap',
+								fontSize: '0.82rem',
+								fontWeight: 700,
+								color: '#0F172A',
+							}}
+							title={moNumber}
+						>
+							{moNumber}
+						</div>
+						{/* Pairs progress — own breathing room */}
+						<div
+							className='truncate'
+							style={{
+								width: '100%',
+								maxWidth: '100%',
+								overflow: 'hidden',
+								textOverflow: 'ellipsis',
+								whiteSpace: 'nowrap',
+								fontSize: '0.72rem',
+								fontWeight: 500,
+								color: '#64748B',
+								marginTop: '8px',
+							}}
+							title={
+								mo.completedPairs !== undefined
+									? `Completed: ${mo.completedPairs} / Total: ${mo.quantity}`
+									: `Total: ${mo.quantity}`
+							}
+						>
+							{mo.completedPairs !== undefined
+								? `${mo.completedPairs}/${mo.quantity}`
+								: `—/${mo.quantity}`}
+						</div>
+						{/* SKU + program — start of the "identifier" subgroup */}
+						<div
+							className='truncate'
+							style={{
+								width: '100%',
+								maxWidth: '100%',
+								overflow: 'hidden',
+								textOverflow: 'ellipsis',
+								whiteSpace: 'nowrap',
+								fontSize: '0.78rem',
+								fontWeight: 600,
+								color: '#1E293B',
+								marginTop: '8px',
+							}}
+							title={mo.originalProgram ? `${mo.sku}-${mo.originalProgram}` : mo.sku}
+						>
+							{mo.originalProgram ? `${mo.sku}-${mo.originalProgram}` : mo.sku}
+						</div>
+						{/* Legacy ID — paired tightly with the SKU above (small gap) */}
+						<div
+							className='truncate'
+							style={{
+								width: '100%',
+								maxWidth: '100%',
+								overflow: 'hidden',
+								textOverflow: 'ellipsis',
+								whiteSpace: 'nowrap',
+								fontSize: '0.7rem',
+								fontWeight: 500,
+								color: '#64748B',
+								minHeight: '1em',
+								marginTop: '2px',
+							}}
+							title={legacyId || ''}
+						>
+							{legacyId || ''}
+						</div>
+						{/* Month name — separated from the subgroup with a big gap */}
+						<div
+							className='truncate'
+							style={{
+								width: '100%',
+								maxWidth: '100%',
+								overflow: 'hidden',
+								textOverflow: 'ellipsis',
+								whiteSpace: 'nowrap',
+								fontSize: '0.7rem',
+								fontWeight: 400,
+								color: '#94A3B8',
+								marginTop: '8px',
+							}}
+							title={mo.startTime.toLocaleDateString('en-US', { month: 'long' })}
+						>
+							{mo.startTime.toLocaleDateString('en-US', { month: 'long' })}
+						</div>
+					</div>
+				)}
+				{mo.locked && shuffleMode && (
+					<Lock
+						size={12}
+						color='rgba(15, 23, 42, 0.55)'
+						style={{
+							position: 'absolute',
+							bottom: 4,
+							left: 12,
+							display: clampedWidth > 40 ? 'block' : 'none',
+							zIndex: 1,
+						}}
+					/>
+				)}
+				{isPrinted && <PrintedIndicator width={clampedWidth} />}
+			</Box>
+		);
+
+		if (shuffleMode) return newPill;
+		return (
+			<MOTooltip
+			key={`${mo.id}-${mo.machineId}-${mo.startTime.getTime()}`}
+			mo={mo}
+			isCurrentlyDragging={isCurrentlyDragging}
+			isPast={isPast}
+			formatDate={formatDate}
+		>
+				{newPill}
+			</MOTooltip>
+		);
+	}
 
 	const component = (
 		<Box
@@ -334,30 +706,8 @@ const MOBlock: React.FC<MOBlockProps> = ({
 				/>
 			)}
 			{/* Printed indicator for MOs already physically printed */}
-			{isPrinted && !isDowntimeOrChangeover && clampedWidth > 40 && (
-				<Box
-					sx={{
-						position: 'absolute',
-						top: 4,
-						right: 4,
-						width: 16,
-						height: 16,
-						borderRadius: '50%',
-						backgroundColor: 'rgba(255, 255, 255, 0.9)',
-						border: '1px solid rgba(0, 0, 0, 0.55)',
-						color: 'rgba(0, 0, 0, 0.8)',
-						fontSize: '0.65rem',
-						fontWeight: 800,
-						display: 'flex',
-						alignItems: 'center',
-						justifyContent: 'center',
-						lineHeight: 1,
-						zIndex: 2,
-					}}
-					title='Printed'
-				>
-					P
-				</Box>
+			{isPrinted && !isDowntimeOrChangeover && (
+				<PrintedIndicator width={clampedWidth} />
 			)}
 		</Box>
 	);
@@ -368,6 +718,7 @@ const MOBlock: React.FC<MOBlockProps> = ({
 
 	return (
 		<MOTooltip
+			key={`${mo.id}-${mo.machineId}-${mo.startTime.getTime()}`}
 			mo={mo}
 			isCurrentlyDragging={isCurrentlyDragging}
 			isPast={isPast}

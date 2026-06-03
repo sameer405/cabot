@@ -25,6 +25,14 @@ class FinalizeScheduleRequest(BaseModel):
         default=None,
         description="Planner finalizing (Kari/Mark). Stamped on MOs newly placed/moved this finalize.",
     )
+    planner_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Planner identity ('kari' | 'mark'). When provided, the route releases "
+            "all of this planner's Layer 3 claims in the facility after a successful "
+            "finalize. Optional for backward compatibility."
+        ),
+    )
 
 
 class AutoScheduleRequest(BaseModel):

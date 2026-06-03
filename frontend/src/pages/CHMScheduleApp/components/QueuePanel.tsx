@@ -143,6 +143,11 @@ interface QueuePanelProps {
 	isSyncingQueue?: boolean;
 	/** Only Kari/Mark see the Sync button (Other is read-only). */
 	canSyncQueue?: boolean;
+	/** Multi-user view scope: only meaningful for Kari/Mark. */
+	myMachinesOnly?: boolean;
+	onToggleMyMachinesOnly?: () => void;
+	/** Whether the current planner is a scheduler (Kari/Mark) — controls visibility of the view-scope toggle. */
+	isScheduler?: boolean;
 }
 
 const QueuePanel: React.FC<QueuePanelProps> = ({
@@ -172,6 +177,9 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 	onSyncQueue,
 	isSyncingQueue = false,
 	canSyncQueue = false,
+	myMachinesOnly = false,
+	onToggleMyMachinesOnly,
+	isScheduler = false,
 }) => {
 	const theme = useTheme();
 	const [unscheduledExpanded, setUnscheduledExpanded] = React.useState<boolean>(true);
@@ -904,6 +912,8 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 					filterOptions={filterOptions}
 					machines={machines}
 					title='Filter Unscheduled MOs'
+					myMachinesOnly={isScheduler ? myMachinesOnly : undefined}
+					onToggleMyMachinesOnly={isScheduler ? onToggleMyMachinesOnly : undefined}
 				/>
 			</>
 		);

@@ -56,6 +56,8 @@ if not _LOCAL_MODE:
 from routers import nfld_schedule, wtby_schedule, local_fs
 from routers import nfld_autoschedule, wtby_autoschedule
 from routers import vacation
+# Layer 3 — multi-user MO claims (in-memory in Phase A; SQL Server in Phase B).
+from routers import claims
 
 
 @asynccontextmanager
@@ -101,6 +103,8 @@ app.include_router(wtby_autoschedule.router)
 if not _LOCAL_MODE:
     app.include_router(abandoned_mo.router)
 app.include_router(vacation.router)
+# Layer 3 — multi-user MO claims (in-memory store in Phase A; SQL Server in Phase B).
+app.include_router(claims.router)
 # Local-mode routes: /local/download|upload + signed-URL shims. Harmless to
 # mount unconditionally — only operates on the data/ folder.
 app.include_router(local_fs.router)

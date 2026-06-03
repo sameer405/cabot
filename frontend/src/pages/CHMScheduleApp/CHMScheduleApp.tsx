@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, Suspense, useDeferredValue, useCallback, useRef } from 'react';
 import { Box, Typography, Button, keyframes } from '@mui/material';
+import { Eye } from 'lucide-react';
 import { DragDropContext, DragStart, DropResult, DragUpdate } from '@hello-pangea/dnd';
 import usePredictionResults, { QUERY_KEY_PREDICTION_RESULTS } from '../../hooks/usePredictionResults';
 import useMachineList from '../../hooks/useMachineList';
@@ -18,6 +19,7 @@ import useExportUnscheduledMos from '../../hooks/useExportUnscheduledMos';
 import useAbandonMos from '../../hooks/useAbandonMos';
 import usePlannerIdentity from '../../hooks/usePlannerIdentity';
 import useSyncQueue from '../../hooks/useSyncQueue';
+import useClaims from '../../hooks/useClaims';
 import { useQueryClient } from '@tanstack/react-query';
 import Spinner from '../../components/widgets/Spinner';
 import { useToast } from '../../store/ToastContext';
@@ -31,6 +33,7 @@ import {
 	ScheduleFacilityCode,
 } from './types';
 import { initialFacilityCodesForPage } from '../../utils/scheduleLocation';
+import { PLANNER_IDENTITY_LABEL } from '../../utils/constants';
 import {
 	transformPredictionData,
 	transformUnscheduledMos,
@@ -39,6 +42,7 @@ import {
 	calculateChangeoverStats,
 	getMachineSeries,
 	isDowntimeOrChangeover,
+	applyPrintedSimulation,
 } from './utils';
 import Header from './components/Header';
 import Toolbar from './components/Toolbar';
@@ -68,6 +72,16 @@ const pulseAnimation = keyframes`
     box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
   }
 `;
+
+/**
+ * Gantt visual variant. Flip this to roll the whole DataApp back to the legacy ('classic')
+ * dense layout if the new design ever needs to be reverted. No UI toggle is exposed to users.
+ *
+ *   'new'     — single-line pills, two-row header, weekend shading, machine-series groups,
+ *               diagonal-stripe downtime, emerald printed badge. (Default — shipped 2026-05-28.)
+ *   'classic' — original 5-line cards, dropdown view-mode selector, no weekend shading.
+ */
+const GANTT_DESIGN_VARIANT: 'new' | 'classic' = 'new';
 
 // Type for parsed CSV row
 type CSVRow = Record<string, string>;
@@ -109,13 +123,27 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	// machines are treated as editable.
 	const { identity, canEditMachine, getMyMachineIdList } = usePlannerIdentity();
 	const syncQueueMutation = useSyncQueue();
+	const claims = useClaims({ site: location });
 	// Conflict modal shown when Finalize is rejected by the backend (HTTP 409).
 	const [conflictModalState, setConflictModalState] = useState<{
 		open: boolean;
 		duplicates: DuplicateMoDescriptor[];
 	}>({ open: false, duplicates: [] });
 	// "My Machines" toggle — only meaningful for Kari/Mark. Hides non-owned machine rows.
-	const [myMachinesOnly, setMyMachinesOnly] = useState(false);
+	// Default ON for schedulers (per spec §4.1.1: "sees only their assigned machines by default,
+	// but can select to view all machines as well"). Other/unknown identity defaults OFF.
+	const [myMachinesOnly, setMyMachinesOnly] = useState(() => identity === 'kari' || identity === 'mark');
+	// Track if the user has ever toggled this themselves; once they have, we stop syncing the
+	// default to identity (otherwise re-opening IdentityModal would flip their choice).
+	const myMachinesOnlyTouchedRef = useRef(false);
+	useEffect(() => {
+		if (!myMachinesOnlyTouchedRef.current) {
+			setMyMachinesOnly(identity === 'kari' || identity === 'mark');
+		}
+	}, [identity]);
+	// Gantt visual variant is controlled by the module-level GANTT_DESIGN_VARIANT constant
+	// (declared at the top of this file). To revert to the legacy dense layout, change it to 'classic'.
+	const ganttDesign = GANTT_DESIGN_VARIANT;
 	const canEditMachineInSite = useCallback(
 		(machineId: string): boolean => (location ? canEditMachine(machineId, location) : true),
 		[canEditMachine, location],
@@ -232,18 +260,18 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	}, []);
 	const [showQueue, setShowQueue] = useState(true);
 	const [showChangeoverDetails, setShowChangeoverDetails] = useState(false);
-	const [printedDialogOpen, setPrintedDialogOpen] = useState(false);
 	const [unsavedChangesDialogOpen, setUnsavedChangesDialogOpen] = useState(false);
 	const [moveToUnscheduledDialogOpen, setMoveToUnscheduledDialogOpen] = useState(false);
 	const [abandonMOsDialogOpen, setAbandonMOsDialogOpen] = useState(false);
 	const [moToMove, setMoToMove] = useState<ScheduledMO | null>(null);
 	const [highlightedQueueMOIds, setHighlightedQueueMOIds] = useState<Set<string>>(new Set());
-	const [pendingDragOperation, setPendingDragOperation] = useState<{
-		draggedMO: ScheduledMO;
-		source: { droppableId: string; index: number };
-	} | null>(null);
-	const [printedDragOverride, setPrintedDragOverride] = useState(false);
 	const [overriddenPrintedMOs, setOverriddenPrintedMOs] = useState<Set<string>>(new Set());
+	// Bulk-move (multi-select → Move to machine) printed-warning state. When any of the
+	// selected MOs are printed, this holds them + the target machine until the user confirms.
+	const [pendingBulkPrintedMove, setPendingBulkPrintedMove] = useState<{
+		printedMOs: ScheduledMO[];
+		targetMachineId: string;
+	} | null>(null);
 
 	const [draggedMO, setDraggedMO] = useState<ScheduledMO | null>(null);
 	const [originalMOs, setOriginalMOs] = useState<ScheduledMO[]>([]);
@@ -447,7 +475,10 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			? transformedData.scheduledMOs.filter((mo) => !isDowntimeOrChangeover(mo.event_type))
 			: transformedData.scheduledMOs;
 
-		setScheduledMOs(filteredMOs);
+		// SIMULATION — flag first 20% per machine as printed until backend wires the real flag.
+		const withSimulatedPrinted = applyPrintedSimulation(filteredMOs, 0.2);
+
+		setScheduledMOs(withSimulatedPrinted);
 		setMachines(transformedData.machines);
 
 		const today = new Date();
@@ -1156,10 +1187,25 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		[queueFilterCriteria, queueMachineCompatibility],
 	);
 
-	// Memoize filtered queue - fully filter unscheduled MOs by all active criteria
+	// Memoize filtered queue - fully filter unscheduled MOs by all active criteria.
+	// Layer 3: also hide MOs that are actively claimed by ANY planner. Claims by the
+	// current planner are typically already reflected in scheduledMOs (so they're not
+	// in queueMOs to begin with), but we still strip them for safety in case the queue
+	// CSV is stale.
 	const filteredQueue = useMemo(() => {
-		return queueMOs.filter((mo) => checkQueueMOMatchesFilter(mo));
-	}, [queueMOs, checkQueueMOMatchesFilter]);
+		return queueMOs.filter((mo) => {
+			if (!checkQueueMOMatchesFilter(mo)) return false;
+			if (claims.activeClaims.size > 0) {
+				// MO ids in the queue are like "MO3442142"; claim keys use the bare number.
+				// Strip the "MO" prefix when looking up.
+				const normalized = mo.originalMo ?? mo.id.replace(/^MO/i, '');
+				if (claims.activeClaims.has(normalized) || claims.activeClaims.has(mo.id)) {
+					return false;
+				}
+			}
+			return true;
+		});
+	}, [queueMOs, checkQueueMOMatchesFilter, claims.activeClaims]);
 
 	const unscheduledQuantity = useMemo(
 		() =>
@@ -1306,15 +1352,18 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	}, [scheduledMOs, machines, queueMOs, saveScheduleMutation, showToast]);
 
 	// Finalize handler - saves schedule to final path
-	const handleFinalize = useCallback(async () => {
-		// Confirmation dialog
-		const confirmed = window.confirm(
-			`Finalize ${scheduledMOs.length} scheduled MOs?\n\n` +
-				'This will save the schedule to the final path and make it permanent.',
-		);
+	const handleFinalize = useCallback(async (skipConfirm: boolean = false) => {
+		// Confirmation dialog (skipped when called from the conflict-resolution flow, where the
+		// user has already committed via "Remove and Finalize").
+		if (!skipConfirm) {
+			const confirmed = window.confirm(
+				`Finalize ${scheduledMOs.length} scheduled MOs?\n\n` +
+					'This will save the schedule to the final path and make it permanent.',
+			);
 
-		if (!confirmed) {
-			return;
+			if (!confirmed) {
+				return;
+			}
 		}
 
 		try {
@@ -1508,6 +1557,12 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				setSelectedQueueMOs(new Set());
 				setOverriddenPrintedMOs(new Set());
 
+				// Layer 3: drop all of this planner's outstanding claims since
+				// Reset wipes their draft state. Best-effort.
+				if (claims.enabled) {
+					claims.releaseAll();
+				}
+
 				// Update scheduled MOs
 				update(result.scheduledData);
 
@@ -1613,15 +1668,21 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		setShuffleMode(!shuffleMode);
 	}, [shuffleMode, queryClient]);
 
-	// Handle proceed from unsaved changes dialog - toggle shuffle mode
+	// Handle proceed from unsaved changes dialog - toggle shuffle mode.
+	// Layer 3: exiting Edit Mode without saving/finalizing discards drafts; the
+	// matching claims must also be released or the MOs would stay "taken" in the
+	// backend until TTL (30 min) and disappear from both planners' queues.
 	const handleProceedExit = useCallback(() => {
 		setUnsavedChangesDialogOpen(false);
 		// Clear selection when exiting edit mode
 		setSelectedMOs(new Set());
 		setSelectedMO(null);
 		setSelectedQueueMOs(new Set());
+		if (claims.enabled) {
+			claims.releaseAll();
+		}
 		setShuffleMode(false);
-	}, []);
+	}, [claims]);
 
 	// Handle cancel from unsaved changes dialog
 	const handleCancelExit = useCallback(() => {
@@ -1755,6 +1816,12 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const handleConfirmMoveToUnscheduled = useCallback(() => {
 		if (!moToMove) return;
 
+		// Layer 3: drop the claim before we put the MO back into the shared queue, so
+		// the other planner immediately sees it as available.
+		if (claims.enabled) {
+			claims.releaseClaim(moToMove.id);
+		}
+
 		// Convert to QueueMO
 		const queueMO = convertScheduledToQueueMO(moToMove);
 
@@ -1793,7 +1860,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		setMoveToUnscheduledDialogOpen(false);
 		setMoToMove(null);
 		setSelectedMO(null);
-	}, [moToMove, convertScheduledToQueueMO]);
+	}, [moToMove, convertScheduledToQueueMO, claims]);
 
 	// Cancel move to unscheduled
 	const handleCancelMoveToUnscheduled = useCallback(() => {
@@ -2071,6 +2138,11 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 
 		if (mosToMove.length === 0) return;
 
+		// Layer 3: release claims on all moved MOs in a single batch call.
+		if (claims.enabled) {
+			claims.batchRelease(mosToMove.map((mo) => mo.id));
+		}
+
 		// Convert all selected MOs to QueueMOs
 		const queueMOsToAdd = mosToMove.map((mo) => convertScheduledToQueueMO(mo));
 
@@ -2152,9 +2224,9 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		setSelectedMO(null);
 
 		showToast(`Moved ${mosToMove.length} MO${mosToMove.length !== 1 ? 's' : ''} to unscheduled`, 'success');
-	}, [selectedMOs, scheduledMOs, convertScheduledToQueueMO, showToast]);
+	}, [selectedMOs, scheduledMOs, convertScheduledToQueueMO, showToast, claims]);
 
-	const handleMoveMOsToMachine = useCallback(
+	const executeMoveMOsToMachine = useCallback(
 		(targetMachineId: string) => {
 			if (selectedMOs.size === 0) return;
 
@@ -2260,6 +2332,38 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		[selectedMOs, scheduledMOs, timelineStart, showToast],
 	);
 
+	// Public bulk-move handler — gates the execution behind a printed-MO confirmation when any
+	// of the selected MOs are printed (and not already overridden). Otherwise runs immediately.
+	const handleMoveMOsToMachine = useCallback(
+		(targetMachineId: string) => {
+			if (selectedMOs.size === 0) return;
+			const selected = scheduledMOs.filter((mo) => selectedMOs.has(mo.id));
+			const printed = selected.filter((mo) => isMOPrinted(mo));
+			if (printed.length > 0) {
+				setPendingBulkPrintedMove({ printedMOs: printed, targetMachineId });
+				return;
+			}
+			executeMoveMOsToMachine(targetMachineId);
+		},
+		[selectedMOs, scheduledMOs, isMOPrinted, executeMoveMOsToMachine],
+	);
+
+	const handleConfirmBulkPrintedMove = useCallback(() => {
+		if (!pendingBulkPrintedMove) return;
+		setOverriddenPrintedMOs((prev) => {
+			const next = new Set(prev);
+			pendingBulkPrintedMove.printedMOs.forEach((mo) => next.add(mo.id));
+			return next;
+		});
+		const target = pendingBulkPrintedMove.targetMachineId;
+		setPendingBulkPrintedMove(null);
+		executeMoveMOsToMachine(target);
+	}, [pendingBulkPrintedMove, executeMoveMOsToMachine]);
+
+	const handleCancelBulkPrintedMove = useCallback(() => {
+		setPendingBulkPrintedMove(null);
+	}, []);
+
 	// New DragDropContext handlers for scheduled MOs (similar to FactoryRescheduleV2) - memoized
 	const onDragStart = useCallback(
 		(result: DragStart) => {
@@ -2285,18 +2389,8 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			// Find the index in the sorted array
 			const index = machineMOs.findIndex((mo) => mo.id === draggableId);
 
-			if (isMOPrinted(draggedSchedule)) {
-				setPendingDragOperation({
-					draggedMO: draggedSchedule,
-					source: {
-						droppableId: source.droppableId,
-						index: index,
-					},
-				});
-				setPrintedDialogOpen(true);
-				setPrintedDragOverride(false);
-				return;
-			}
+			// NOTE: printed-MO warning fires AFTER the drop in onDragEnd, not at drag start.
+			// Saving originalMOs here lets onDragEnd roll back if the user cancels the dialog.
 
 			// Allow the drag to start
 			setDraggedItem({
@@ -2307,7 +2401,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			setDraggedMO(draggedSchedule);
 			setDragDestination(null);
 		},
-		[scheduledMOs, selectedMOs, isMOPrinted],
+		[scheduledMOs, selectedMOs],
 	);
 
 	// Track drag destination for visual preview - memoized
@@ -2323,56 +2417,39 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		}
 	}, []);
 
-	const handlePrintedOverride = useCallback(() => {
-		if (!pendingDragOperation) return;
+	// Post-drop confirmation state — set in onDragEnd when a printed MO was just moved to a
+	// different slot. The move has already been committed to scheduledMOs; `originalMOs` is
+	// retained so Cancel can roll back.
+	const [pendingPrintedReschedule, setPendingPrintedReschedule] = useState<{
+		mo: ScheduledMO;
+		sourceMachineId: string;
+		sourceStartTime: Date;
+		targetMachineId: string;
+		targetStartTime: Date;
+	} | null>(null);
 
+	const handleConfirmPrintedReschedule = useCallback(() => {
+		if (!pendingPrintedReschedule) return;
 		setOverriddenPrintedMOs((prev) => {
 			const next = new Set(prev);
-			next.add(pendingDragOperation.draggedMO.id);
+			next.add(pendingPrintedReschedule.mo.id);
 			return next;
 		});
+		setPendingPrintedReschedule(null);
+		setOriginalMOs([]);
+	}, [pendingPrintedReschedule]);
 
-		setDraggedItem({
-			machineId: pendingDragOperation.source.droppableId,
-			index: pendingDragOperation.source.index,
-		});
-		setOriginalMOs([...scheduledMOs]);
-		setDraggedMO(pendingDragOperation.draggedMO);
-		setDragDestination(null);
-		setPrintedDragOverride(true);
-		setPrintedDialogOpen(false);
-		setPendingDragOperation(null);
-	}, [pendingDragOperation, scheduledMOs]);
-
-	const handlePrintedCancel = useCallback(() => {
-		setPrintedDialogOpen(false);
-		setPendingDragOperation(null);
-		setPrintedDragOverride(false);
+	const handleCancelPrintedReschedule = useCallback(() => {
 		if (originalMOs.length > 0) {
 			setScheduledMOs([...originalMOs]);
 		}
-		setDraggedItem(null);
-		setDraggedMO(null);
 		setOriginalMOs([]);
+		setPendingPrintedReschedule(null);
 	}, [originalMOs]);
 
 	const onDragEnd = useCallback(
 		(result: DropResult) => {
 			const { source, destination } = result;
-
-			if (pendingDragOperation && !printedDragOverride) {
-				setDraggedItem(null);
-				setDragDestination(null);
-				if (originalMOs.length > 0) {
-					setScheduledMOs([...originalMOs]);
-				}
-				setDraggedMO(null);
-				setOriginalMOs([]);
-				if (!printedDialogOpen) {
-					setPrintedDialogOpen(true);
-				}
-				return;
-			}
 
 			setDraggedItem(null);
 			setDragDestination(null);
@@ -2383,11 +2460,6 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				}
 				setDraggedMO(null);
 				setOriginalMOs([]);
-				if (pendingDragOperation) {
-					setPendingDragOperation(null);
-					setPrintedDragOverride(false);
-					setPrintedDialogOpen(false);
-				}
 				return;
 			}
 
@@ -2418,10 +2490,6 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				}
 				setDraggedMO(null);
 				setOriginalMOs([]);
-				if (pendingDragOperation) {
-					setPendingDragOperation(null);
-					setPrintedDialogOpen(false);
-				}
 				return;
 			}
 
@@ -2578,15 +2646,29 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			];
 
 			setScheduledMOs(newScheduledMOs);
-
 			setDraggedMO(null);
-			setOriginalMOs([]);
-			if (pendingDragOperation) {
-				setPendingDragOperation(null);
-				setPrintedDragOverride(false);
+
+			// Printed-MO warning: if the dragged MO was printed (and not already overridden),
+			// surface the dialog NOW that the user has chosen a destination. The move has been
+			// committed; Cancel will roll back via the originalMOs snapshot we still hold.
+			if (isMOPrinted(draggedMO)) {
+				const movedMo = newScheduledMOs.find(
+					(mo) => mo.id === draggedMO.id && mo.machineId === destination.droppableId,
+				);
+				setPendingPrintedReschedule({
+					mo: draggedMO,
+					sourceMachineId: source.droppableId,
+					sourceStartTime: draggedMO.startTime,
+					targetMachineId: destination.droppableId,
+					targetStartTime: movedMo ? movedMo.startTime : draggedMO.startTime,
+				});
+				// Keep originalMOs in place so Cancel can roll back.
+				return;
 			}
+
+			setOriginalMOs([]);
 		},
-		[scheduledMOs, machines, pendingDragOperation, printedDragOverride, originalMOs, printedDialogOpen],
+		[scheduledMOs, machines, originalMOs, canEditMachineInSite, showToast, isMOPrinted],
 	);
 
 	// Get filtered scheduled MOs for the table (same as visibleMOs, sorted by machine and start time)
@@ -2937,6 +3019,46 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				setQueueMOs((prev) => prev.filter((mo) => mo.id !== moId));
 				setDraggedQueueMO(null);
 				setQueueDragPosition(null);
+
+				// Layer 3: optimistic placement above; now fire the atomic claim. If the
+				// other planner already grabbed this MO, roll back the placement.
+				if (claims.enabled) {
+					const queueSnapshot = queueMOs;
+					const placedSnapshot = scheduledMO;
+					claims.acquireClaim(moId, targetMachineId).then((result) => {
+						if (!result.ok) {
+							// Rollback: remove the optimistic block, put the MO back in the queue.
+							setScheduledMOs((prev) => prev.filter((m) => m.id !== moId));
+							setQueueMOs((prev) =>
+								prev.some((m) => m.id === moId)
+									? prev
+									: [
+											queueSnapshot.find((m) => m.id === moId) ?? {
+												// Fallback: synthesize a minimal QueueMO from the scheduled snapshot.
+												id: placedSnapshot.id,
+												sku: placedSnapshot.sku,
+												style: placedSnapshot.style,
+												color: placedSnapshot.color,
+												size: placedSnapshot.size,
+												quantity: placedSnapshot.quantity,
+												priority: placedSnapshot.priority,
+												dueDate: placedSnapshot.endTime,
+												estimatedDuration: placedSnapshot.duration,
+												machineConfig: placedSnapshot.originalConfigId ?? '',
+												location: targetMachine.facility,
+												originalMo: placedSnapshot.originalMo,
+												originalProgram: placedSnapshot.originalProgram,
+											} as QueueMO,
+											...prev,
+										],
+							);
+							showToast(
+								`${result.conflict.claimed_by} just scheduled MO ${moId} on ${result.conflict.machine_id} — your queue is refreshing.`,
+								'warning',
+							);
+						}
+					});
+				}
 			}
 		},
 		[
@@ -2950,6 +3072,9 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			timelineStart,
 			machineMap,
 			viewMode,
+			claims,
+			showToast,
+			canEditMachineInSite,
 		],
 	);
 
@@ -3112,8 +3237,6 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				selectedLocations={selectedLocations}
 				onToggleLocation={toggleGlobalLocation}
 				scheduleLocation={location}
-				myMachinesOnly={myMachinesOnly}
-				onToggleMyMachinesOnly={() => setMyMachinesOnly((v) => !v)}
 			/>
 			<Suspense fallback={null}>
 				<ChangeoverModal
@@ -3124,9 +3247,23 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			</Suspense>
 
 			<FrozenPeriodDialog
-				open={printedDialogOpen}
-				onOverride={handlePrintedOverride}
-				onCancel={handlePrintedCancel}
+				open={pendingPrintedReschedule !== null || pendingBulkPrintedMove !== null}
+				mos={
+					pendingBulkPrintedMove
+						? pendingBulkPrintedMove.printedMOs
+						: pendingPrintedReschedule
+							? [pendingPrintedReschedule.mo]
+							: []
+				}
+				targetMachineId={
+					pendingBulkPrintedMove?.targetMachineId ?? pendingPrintedReschedule?.targetMachineId
+				}
+				onConfirm={
+					pendingBulkPrintedMove ? handleConfirmBulkPrintedMove : handleConfirmPrintedReschedule
+				}
+				onCancel={
+					pendingBulkPrintedMove ? handleCancelBulkPrintedMove : handleCancelPrintedReschedule
+				}
 			/>
 
 			<UnsavedChangesDialog
@@ -3154,6 +3291,28 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				open={conflictModalState.open}
 				duplicates={conflictModalState.duplicates}
 				onClose={() => setConflictModalState({ open: false, duplicates: [] })}
+				isFinalizing={finalizeScheduleMutation.isPending}
+				onRemoveFromMySchedule={(moIds, andFinalize) => {
+					// Normalize ids (the backend sometimes returns the bare numeric mo, sometimes
+					// the "MO" prefixed id — accept either by stripping the prefix for comparison).
+					const stripMO = (s: string) => String(s).replace(/^MO/i, '');
+					const targetIds = new Set(moIds.map(stripMO));
+					setScheduledMOs((prev) =>
+						prev.filter((mo) => {
+							const candidates = [mo.id, mo.originalMo].filter(Boolean) as string[];
+							return !candidates.some((c) => targetIds.has(stripMO(c)));
+						}),
+					);
+					setSelectedMOs(new Set());
+					setSelectedMO(null);
+					setConflictModalState({ open: false, duplicates: [] });
+					if (andFinalize) {
+						// Defer one tick so the setScheduledMOs commit is in effect before Finalize reads it.
+						setTimeout(() => {
+							handleFinalize(true);
+						}, 0);
+					}
+				}}
 			/>
 
 			<SetPickerDialog
@@ -3193,7 +3352,13 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					isExportingCsv={exportUnscheduledMosMutation.isPending}
 					onSyncQueue={handleSyncQueue}
 					isSyncingQueue={syncQueueMutation.isPending}
-					canSyncQueue={identity === 'kari' || identity === 'mark'}
+					canSyncQueue={identity === 'kari' || identity === 'mark' || identity === 'other'}
+					isScheduler={identity === 'kari' || identity === 'mark'}
+					myMachinesOnly={myMachinesOnly}
+					onToggleMyMachinesOnly={() => {
+						myMachinesOnlyTouchedRef.current = true;
+						setMyMachinesOnly((v) => !v);
+					}}
 				/>
 
 				{/* Right Side - Table on top, Gantt below */}
@@ -3214,8 +3379,48 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 						hasActiveFilters={hasActiveScheduledFilters}
 					/>
 
-					{/* Gantt Chart Section - Bottom with its own scroll */}
-					<div className='flex-1 overflow-auto relative' style={{ minHeight: 0 }}>
+					{/* Multi-user status banner — explains when read-only rows are visible.
+					    Three cases:
+					      1) Scheduler with "view all" on → some rows are the other planner's, read-only
+					      2) Supervisor (Other) → every row is read-only across the board
+					      3) Otherwise hidden */}
+					{identity === 'other' && (
+						<div className='flex items-center justify-between px-4 py-2 bg-slate-100 border-b border-slate-200 text-sm text-slate-700'>
+							<div className='flex items-center gap-2'>
+								<Eye size={14} className='text-slate-500' />
+								<span>
+									<strong>Supervisor view</strong> — read only across both facilities.
+								</span>
+							</div>
+						</div>
+					)}
+					{(identity === 'kari' || identity === 'mark') && !myMachinesOnly && (
+						<div className='flex items-center justify-between px-4 py-2 bg-amber-50 border-b border-amber-200 text-sm text-amber-900'>
+							<div className='flex items-center gap-2'>
+								<Eye size={14} className='text-amber-700' />
+								<span>
+									Viewing all machines — rows outside <strong>{PLANNER_IDENTITY_LABEL[identity]}</strong>'s
+									assignment are read-only.
+								</span>
+							</div>
+							<button
+								type='button'
+								onClick={() => {
+									myMachinesOnlyTouchedRef.current = true;
+									setMyMachinesOnly(true);
+								}}
+								className='text-xs font-semibold px-3 py-1 rounded-md bg-white border border-amber-300 text-amber-800 hover:bg-amber-100 transition-colors'
+							>
+								Show only mine
+							</button>
+						</div>
+					)}
+
+					{/* Gantt Chart Section - Bottom with its own scroll.
+					    overflow-hidden here (not overflow-auto) so the GanttChart's inner scroll
+					    container is the single scroll parent of the Droppable — required by
+					    @hello-pangea/dnd to avoid the "nested scroll container" warning. */}
+					<div className='flex-1 overflow-hidden relative' style={{ minHeight: 0 }}>
 						{shuffleMode && isPending && (
 							<div
 								className='absolute inset-0 bg-white bg-opacity-80 flex flex-col items-center justify-center z-50'
@@ -3268,6 +3473,8 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 								onMoveMOsToMachine={handleMoveMOsToMachine}
 								onMoveMOsToUnscheduled={handleMoveMultipleMOsToUnscheduled}
 								onClearSelection={handleClearSelection}
+								designVariant={ganttDesign}
+								pendingClaimMOIds={claims.pendingClaims}
 							/>
 						</DragDropContext>
 					</div>
@@ -3307,6 +3514,17 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				title='Filter Scheduled MOs'
 				placement='bottom-end'
 				showRemainingCapacityFilter
+				myMachinesOnly={
+					identity === 'kari' || identity === 'mark' ? myMachinesOnly : undefined
+				}
+				onToggleMyMachinesOnly={
+					identity === 'kari' || identity === 'mark'
+						? () => {
+								myMachinesOnlyTouchedRef.current = true;
+								setMyMachinesOnly((v) => !v);
+							}
+						: undefined
+				}
 			/>
 		</div>
 	);

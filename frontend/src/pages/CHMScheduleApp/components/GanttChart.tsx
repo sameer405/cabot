@@ -12,7 +12,7 @@ import {
 	IconButton,
 } from '@mui/material';
 import { Droppable, Draggable } from '@hello-pangea/dnd';
-import { ArrowDownUp, Lock, Search } from 'lucide-react';
+import { ArrowDownUp, ChevronDown, Lock, Search } from 'lucide-react';
 import { Machine, ScheduledMO, QueueMO } from '../types';
 import MOBlock from './MOBlock';
 import { isDowntimeOrChangeover, getEventTypeColorAndLabel, getBorderColor, getMachineConfigColor } from '../utils';
@@ -71,6 +71,10 @@ interface GanttChartProps {
 	onMoveMOsToMachine: (machineId: string) => void;
 	onMoveMOsToUnscheduled: () => void;
 	onClearSelection?: () => void;
+	/** Visual variant — controlled by GANTT_DESIGN_VARIANT in CHMScheduleApp.tsx. No runtime toggle. */
+	designVariant?: 'classic' | 'new';
+	/** Layer 3: set of MO ids that have an in-flight claim acquire; renders amber-pending outline. */
+	pendingClaimMOIds?: Set<string>;
 }
 
 const GanttChart: React.FC<GanttChartProps> = ({
@@ -113,7 +117,16 @@ const GanttChart: React.FC<GanttChartProps> = ({
 	onMoveMOsToMachine,
 	onMoveMOsToUnscheduled,
 	onClearSelection,
+	designVariant = 'classic',
+	pendingClaimMOIds,
 }) => {
+	const isNew = designVariant === 'new';
+	// New variant uses a slightly taller card so the 5 info lines can breathe;
+	// classic keeps the original 106px row.
+	const ROW_HEIGHT = isNew ? 118 : 106;
+	const BLOCK_HEIGHT = isNew ? 108 : 94;
+	const DOWNTIME_HEIGHT = isNew ? 18 : 26;
+	const BLOCK_TOP = isNew ? 7 : 6;
 	const ganttRef = useRef<HTMLDivElement>(null);
 	const timelineContainerRef = useRef<HTMLDivElement>(null);
 	const [currentTime, setCurrentTime] = useState<Date>(new Date());
@@ -453,7 +466,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 			startOffset = daysDiff * effectiveColumnWidth;
 		}
 
-		const machineRowHeight = 112;
+		const machineRowHeight = ROW_HEIGHT + 6;
 		const indexWithinCurrentPage = machineIndex - (currentPage - 1) * machinesPerPage;
 		const verticalOffset = indexWithinCurrentPage * machineRowHeight;
 
@@ -503,6 +516,33 @@ const GanttChart: React.FC<GanttChartProps> = ({
 		const endIndex = startIndex + machinesPerPage;
 		return visibleMachines.slice(startIndex, endIndex);
 	}, [visibleMachines, currentPage]);
+
+	// New-design helpers: contiguous month runs across `dateRange` for the top header band,
+	// and contiguous machine-series runs for the row group headers.
+	const monthGroups = useMemo(() => {
+		if (viewMode === 'hourly' || dateRange.length === 0) return [] as { label: string; start: number; count: number }[];
+		const groups: { label: string; start: number; count: number }[] = [];
+		dateRange.forEach((d, i) => {
+			const label = d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+			const last = groups[groups.length - 1];
+			if (last && last.label === label) {
+				last.count += 1;
+			} else {
+				groups.push({ label, start: i, count: 1 });
+			}
+		});
+		return groups;
+	}, [dateRange, viewMode]);
+
+	const [collapsedSeries, setCollapsedSeries] = useState<Set<string>>(new Set());
+	const toggleSeriesCollapse = useCallback((series: string) => {
+		setCollapsedSeries((prev) => {
+			const next = new Set(prev);
+			if (next.has(series)) next.delete(series);
+			else next.add(series);
+			return next;
+		});
+	}, []);
 
 	const totalPages = Math.ceil(visibleMachines.length / machinesPerPage);
 
@@ -803,26 +843,55 @@ const GanttChart: React.FC<GanttChartProps> = ({
 									step={1}
 								/>
 
-								<FormControl size='small' sx={{ minWidth: 150 }}>
-									<InputLabel>View Mode</InputLabel>
-									<Select
-										value={viewMode}
-										label='View Mode'
-										onChange={(e) => onViewModeChange(e.target.value)}
-										sx={{ bgcolor: 'white' }}
-										MenuProps={{
-											PaperProps: {
-												sx: {
-													bgcolor: 'white',
+								{isNew ? (
+									<div className='flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200'>
+										{(
+											[
+												{ v: 'hourly', label: 'Hours' },
+												{ v: 'day', label: 'Day' },
+												{ v: 'month', label: 'Month' },
+											] as const
+										).map((opt) => {
+											const active = viewMode === opt.v;
+											return (
+												<button
+													key={opt.v}
+													type='button'
+													onClick={() => onViewModeChange(opt.v)}
+													className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+														active
+															? 'bg-white text-indigo-700 shadow-sm'
+															: 'text-slate-600 hover:text-slate-900'
+													}`}
+													aria-pressed={active}
+												>
+													{opt.label}
+												</button>
+											);
+										})}
+									</div>
+								) : (
+									<FormControl size='small' sx={{ minWidth: 150 }}>
+										<InputLabel>View Mode</InputLabel>
+										<Select
+											value={viewMode}
+											label='View Mode'
+											onChange={(e) => onViewModeChange(e.target.value)}
+											sx={{ bgcolor: 'white' }}
+											MenuProps={{
+												PaperProps: {
+													sx: {
+														bgcolor: 'white',
+													},
 												},
-											},
-										}}
-									>
-										<MenuItem value='hourly'>Hourly View</MenuItem>
-										<MenuItem value='day'>Day View</MenuItem>
-										<MenuItem value='month'>Month View</MenuItem>
-									</Select>
-								</FormControl>
+											}}
+										>
+											<MenuItem value='hourly'>Hourly View</MenuItem>
+											<MenuItem value='day'>Day View</MenuItem>
+											<MenuItem value='month'>Month View</MenuItem>
+										</Select>
+									</FormControl>
+								)}
 							</>
 						)}
 					</div>
@@ -909,9 +978,40 @@ const GanttChart: React.FC<GanttChartProps> = ({
 					</div>
 				)}
 				<div className='min-w-max' ref={timelineContainerRef}>
+					{isNew && viewMode !== 'hourly' && monthGroups.length > 0 && (
+						<div
+							className='flex bg-white sticky top-0 z-[51] shadow-sm relative'
+							style={{ borderBottom: '1px solid rgb(226, 232, 240)' }}
+						>
+							<div
+								className='w-32 sticky left-0 z-[56] bg-white shadow-md'
+								style={{ borderRight: '1px solid rgba(0, 0, 0, 0.06)' }}
+							/>
+							{monthGroups.map((g, gi) => (
+								<div
+									key={`mg-${gi}`}
+									className='flex items-center px-3 text-[11px] font-semibold uppercase tracking-wide text-slate-600 border-r border-slate-100'
+									style={{
+										width: `${g.count * effectiveColumnWidth}px`,
+										minWidth: `${g.count * effectiveColumnWidth}px`,
+										height: 24,
+										background:
+											gi % 2 === 0
+												? 'linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%)'
+												: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%)',
+									}}
+								>
+									{g.label}
+								</div>
+							))}
+						</div>
+					)}
 					<div
-						className='flex bg-gray-50 sticky top-0 z-50 shadow-sm relative'
-						style={{ borderBottom: '2px solid rgb(209, 213, 219)' }}
+						className='flex bg-gray-50 sticky z-50 shadow-sm relative'
+						style={{
+							borderBottom: '2px solid rgb(209, 213, 219)',
+							top: isNew && viewMode !== 'hourly' && monthGroups.length > 0 ? 24 : 0,
+						}}
 					>
 						<div className='w-32 px-2 py-2 font-medium text-sm border-r bg-gray-50 sticky left-0 z-[55] shadow-md flex items-center justify-between'>
 							<span>Machine</span>
@@ -1001,24 +1101,44 @@ const GanttChart: React.FC<GanttChartProps> = ({
 								})
 							: // Render daily columns for day and month views
 								dateRange.map((currentDate, i) => {
-									const dayLabel = currentDate.toLocaleDateString('en-US', {
-										month: 'short',
-										day: 'numeric',
-										weekday: 'short',
-									});
+									const baseDayLabel = isNew
+										? currentDate.toLocaleDateString('en-US', {
+												weekday: 'short',
+												day: 'numeric',
+											})
+										: currentDate.toLocaleDateString('en-US', {
+												month: 'short',
+												day: 'numeric',
+												weekday: 'short',
+											});
 
 									// Check if this date column is before current time
 									const columnEndTime = new Date(currentDate);
 									columnEndTime.setHours(23, 59, 59, 999);
 									const isPast = currentTimePosition !== null && columnEndTime < currentTime;
+									const dow = currentDate.getDay();
+									const isWeekend = dow === 0 || dow === 6;
+									const isTodayCol =
+										currentTime.toDateString() === currentDate.toDateString();
+									const dayLabel =
+										isNew && isTodayCol ? `${baseDayLabel} (Today)` : baseDayLabel;
 									return (
 										<div
 											key={i}
-											className='px-2 py-2 text-xs text-center border-r flex-shrink-0 bg-gray-50'
+											className={`px-2 py-2 text-xs text-center border-r flex-shrink-0 ${
+												isNew
+													? isWeekend
+														? 'bg-slate-50 text-slate-500'
+														: 'bg-white text-slate-700'
+													: 'bg-gray-50'
+											}`}
 											style={{
 												width: `${effectiveColumnWidth}px`,
-												filter: isPast ? 'blur(2px)' : 'none',
-												opacity: isPast ? 0.5 : 1,
+												filter: !isNew && isPast ? 'blur(2px)' : 'none',
+												opacity: isPast ? (isNew ? 0.55 : 0.5) : 1,
+												fontWeight: isNew && isTodayCol ? 700 : undefined,
+												color: isNew && isTodayCol ? '#DC2626' : undefined,
+												borderBottom: isNew && isTodayCol ? '2px solid #DC2626' : undefined,
 											}}
 										>
 											{dayLabel}
@@ -1028,7 +1148,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 					</div>
 
 					{paginatedMachines.length > 0 &&
-						paginatedMachines.map((machine) => {
+						paginatedMachines.map((machine, mIdx) => {
 							const machineMoData = machineMOsMap.get(machine.id);
 							const machineMOs = machineMoData?.mos ?? [];
 							const localVisibleMOs = machineMoData ? getVisibleMOs(machineMoData, machine.id) : [];
@@ -1036,11 +1156,72 @@ const GanttChart: React.FC<GanttChartProps> = ({
 							// read-only. We grey them out, disable Pangea drag/drop, and rely on the parent
 							// handleDrop to reject native HTML5 drops with a toast.
 							const isMachineEditable = canEditMachineInSite(machine.id);
-							const isLockedByOwnership = shuffleMode && !isMachineEditable;
+							const isOwnedByOther = !isMachineEditable;
+							const isLockedByOwnership = shuffleMode && isOwnedByOther;
+
+							// Series group header (new design only) — emitted when this machine is the
+							// first of its series in the paginated list.
+							const seriesKey = isNew
+								? `${machine.id.charAt(0)}${machine.id.charAt(1) || ''}xx`
+								: '';
+							const prevSeriesKey =
+								isNew && mIdx > 0
+									? `${paginatedMachines[mIdx - 1].id.charAt(0)}${paginatedMachines[mIdx - 1].id.charAt(1) || ''}xx`
+									: '';
+							const isFirstInSeries = isNew && seriesKey !== prevSeriesKey;
+							const isCollapsed = isNew && collapsedSeries.has(seriesKey);
+							const seriesMachines = isNew
+								? paginatedMachines.filter(
+										(m) => `${m.id.charAt(0)}${m.id.charAt(1) || ''}xx` === seriesKey,
+									)
+								: [];
+							const seriesCapacity = seriesMachines.reduce(
+								(sum, m) => sum + (machineRemainingCapacityMap.get(m.id) ?? 0),
+								0,
+							);
+
+							const groupHeader = isFirstInSeries && (
+								<div
+									key={`group-${seriesKey}`}
+									className='flex bg-slate-50 hover:bg-slate-100 cursor-pointer'
+									onClick={() => toggleSeriesCollapse(seriesKey)}
+									style={{
+										borderTop: '1px solid rgba(15, 23, 42, 0.06)',
+										borderBottom: '1px solid rgba(15, 23, 42, 0.06)',
+									}}
+								>
+									<div
+										className='w-32 sticky left-0 z-[40] bg-slate-50 px-3 flex items-center gap-2 shadow-sm'
+										style={{ height: 26 }}
+									>
+										<ChevronDown
+											size={12}
+											className={`text-slate-500 transition-transform ${
+												isCollapsed ? '-rotate-90' : ''
+											}`}
+										/>
+										<span className='text-[11px] font-bold text-slate-700'>{seriesKey}</span>
+										<span className='text-[10px] text-slate-500 ml-auto'>
+											{seriesMachines.length}
+										</span>
+									</div>
+									<div
+										className='flex items-center px-3 text-[10px] text-slate-500'
+										style={{ height: 26 }}
+									>
+										{seriesCapacity > 0 ? `${seriesCapacity}d capacity` : ''}
+									</div>
+								</div>
+							);
+
+							if (isCollapsed) {
+								return <React.Fragment key={machine.id}>{groupHeader}</React.Fragment>;
+							}
 
 							return (
+								<React.Fragment key={machine.id}>
+									{groupHeader}
 								<div
-									key={machine.id}
 									className={`flex border-b hover:bg-gray-50 relative ${
 										isLockedByOwnership ? 'bg-gray-100' : ''
 									}`}
@@ -1081,13 +1262,25 @@ const GanttChart: React.FC<GanttChartProps> = ({
 									<div
 										className='w-32 px-4 py-3 border-r sticky left-0 z-[45] shadow-md flex items-center'
 										style={{
-											height: '106px', // Match the timeline container height
-											backgroundColor: getMachineConfigColor(machine.config),
+											height: `${ROW_HEIGHT}px`,
+											backgroundColor: isOwnedByOther
+												? '#F8FAFC'
+												: isNew
+													? '#FFFFFF'
+													: getMachineConfigColor(machine.config),
 											borderRight: '1px solid rgba(0, 0, 0, 0.12)',
+											borderLeft: isNew
+												? `4px solid ${getMachineConfigColor(machine.config)}`
+												: undefined,
 										}}
 									>
 										<div className='flex items-center gap-2'>
-											{(machine.locked || isLockedByOwnership) && <Lock size={14} />}
+											{(machine.locked || isOwnedByOther) && (
+												<Lock
+													size={14}
+													className={isOwnedByOther ? 'text-amber-600' : ''}
+												/>
+											)}
 											<div>
 												<div className='font-mono text-sm font-bold'>{machine.id}</div>
 												<div className='text-xs text-gray-600'>
@@ -1101,9 +1294,9 @@ const GanttChart: React.FC<GanttChartProps> = ({
 														: 'N/A'}
 													)
 												</div>
-												{isLockedByOwnership && (
-													<div className='text-[10px] text-amber-700 font-semibold uppercase tracking-wide'>
-														View only
+												{isOwnedByOther && (
+													<div className='text-[10px] text-amber-700 font-semibold uppercase tracking-wide mt-0.5'>
+														Read only
 													</div>
 												)}
 											</div>
@@ -1122,7 +1315,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 												className='relative overflow-hidden timeline-container'
 												data-machine-id={machine.id}
 												style={{
-													height: '106px', // Increased from 64px (h-16) to accommodate taller MO blocks (90px + 16px padding)
+													height: `${ROW_HEIGHT}px`,
 													width:
 														viewMode === 'hourly' && hourRange.length > 0
 															? `${hourRange.length * effectiveColumnWidth}px`
@@ -1205,6 +1398,8 @@ const GanttChart: React.FC<GanttChartProps> = ({
 															const isPast =
 																currentTimePosition !== null &&
 																columnEndTime < currentTime;
+															const dow = columnDate.getDay();
+															const isWeekend = dow === 0 || dow === 6;
 															return (
 																<div
 																	key={i}
@@ -1212,8 +1407,12 @@ const GanttChart: React.FC<GanttChartProps> = ({
 																	style={{
 																		left: `${i * effectiveColumnWidth}px`,
 																		width: `${effectiveColumnWidth}px`,
-																		filter: isPast ? 'blur(2px)' : 'none',
-																		opacity: isPast ? 0.5 : 1,
+																		filter: !isNew && isPast ? 'blur(2px)' : 'none',
+																		opacity: isPast ? (isNew ? 0.85 : 0.5) : 1,
+																		backgroundColor:
+																			isNew && isWeekend
+																				? 'rgba(241, 245, 249, 0.6)'
+																				: 'transparent',
 																	}}
 																></div>
 															);
@@ -1467,6 +1666,11 @@ const GanttChart: React.FC<GanttChartProps> = ({
 																			isQueueDragging={isAnyDragging}
 																			orderedVisibleIds={orderedVisibleMoIds}
 																			filterHidden={false}
+																			designVariant={designVariant}
+																			blockHeight={BLOCK_HEIGHT}
+																			downtimeHeight={DOWNTIME_HEIGHT}
+																			blockTop={BLOCK_TOP}
+																			pendingClaim={pendingClaimMOIds?.has(mo.id) ?? false}
 																			onMOClick={onMOClick}
 																			onMOCheckboxToggle={onMOCheckboxToggle}
 																			formatDate={formatDate}
@@ -1641,6 +1845,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 										)}
 									</Droppable>
 								</div>
+								</React.Fragment>
 							);
 						})}
 				</div>
