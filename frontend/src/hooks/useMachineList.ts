@@ -6,6 +6,7 @@ import api from '../client';
 import axios from 'axios';
 import { applyLocationToScheduleDataPath, getScheduleLocationFromPathname } from '../utils/scheduleDataPaths';
 import { ScheduleSite } from '../utils/scheduleLocation';
+import { registerMachineOwners } from '../utils/machineOwnership';
 import { Machine } from '../pages/CHMScheduleApp/types';
 
 // Type for parsed CSV row
@@ -27,7 +28,11 @@ export const QUERY_KEY_MACHINE_LIST = 'machineList';
  * droppable rows. Pure display layer — it never writes any core schedule CSV.
  *
  * df_machine.csv columns: rec_id, machine_id, location, configuration,
- * start_date, end_date, create_date, update_date, set_id.
+ * start_date, end_date, create_date, update_date, set_id, primary_user.
+ *
+ * `primary_user` (the planner who owns each machine) is parsed onto Machine.owner
+ * and registered in the machine-ownership registry so edit permission / "My
+ * Machines" / Finalize follow the real assignment rather than a id-prefix guess.
  */
 const useMachineList = (): UseQueryResult<Machine[], unknown> => {
 	const { pathname } = useLocation();
@@ -93,10 +98,17 @@ const useMachineList = (): UseQueryResult<Machine[], unknown> => {
 					name: `Machine ${id}`,
 					facility: String(row.location ?? '').trim() || fallbackFacility,
 					set: String(row.set_id ?? '').trim(),
+					owner: String(row.primary_user ?? '').trim().toLowerCase() || undefined,
 					config,
 					status: 'running',
 					locked: false,
 				});
+			}
+
+			// Surface the primary_user ownership to the permission layer (edit
+			// rights / My Machines / Finalize all read this registry).
+			if (scheduleLocation) {
+				registerMachineOwners(scheduleLocation, machines.map((m) => ({ id: m.id, owner: m.owner })));
 			}
 
 			return machines;

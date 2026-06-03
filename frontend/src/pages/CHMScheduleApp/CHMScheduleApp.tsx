@@ -3236,6 +3236,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				open={pendingAutoStep !== null}
 				site={(selectedLocations[0] ?? ScheduleFacilityCode.NFLD) === ScheduleFacilityCode.WTBY ? 'wtby' : 'nfld'}
 				step={pendingAutoStep}
+				person={identity && identity !== 'other' ? identity : undefined}
 				isRunning={autoScheduleMutation.isPending}
 				onClose={() => setPendingAutoStep(null)}
 				onConfirm={runAutoScheduleForSet}

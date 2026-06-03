@@ -8,6 +8,8 @@ export interface Machine {
 	name: string;
 	facility: string;
 	set?: string;
+	/** df_machine.primary_user — the planner who owns this machine ("kari" | "mark"). */
+	owner?: string;
 	config: string;
 	status: string;
 	locked: boolean;

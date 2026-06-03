@@ -520,10 +520,14 @@ def _apply_downtime(df_schedule_v3, df_downtime, fallback_location):
 
 # ─── Machine sets (Task 2) ──────────────────────────────────────────────────
 
-def get_machine_sets(site: str, token: str = None, context=None) -> dict:
+def get_machine_sets(site: str, person: str = None, token: str = None, context=None) -> dict:
     """List the machine sets for a site, with machine counts.
 
     Powers the front-end set picker. Reads df_machine.csv and groups by set_id.
+    When `person` (kari/mark) is given, the roster is first narrowed to that
+    planner's machines (df_machine.primary_user) so the picker shows only the
+    sets they own and counts ONLY their machines in each set. Sets a planner has
+    no machines in are dropped — picking them would reschedule nothing.
     """
     if site not in SITE_CONFIG:
         raise ValueError(f"unknown site '{site}' (expected one of {list(SITE_CONFIG)})")
@@ -532,8 +536,10 @@ def get_machine_sets(site: str, token: str = None, context=None) -> dict:
     if "set_id" not in df_machine.columns:
         return {"site": site, "sets": []}
 
+    df_scoped = _filter_by_person(df_machine, person)
+
     grouped = (
-        df_machine.dropna(subset=["set_id"])
+        df_scoped.dropna(subset=["set_id"])
         .groupby("set_id")["machine_id"]
         .nunique()
         .reset_index(name="machine_count")
@@ -546,17 +552,37 @@ def get_machine_sets(site: str, token: str = None, context=None) -> dict:
     return {"site": site, "sets": sets}
 
 
-def _resolve_set_machines(df_machine, set_id):
-    """Return the machine_id list for a set_id, or None when no set is given."""
+def _filter_by_person(df_machine, person):
+    """Narrow df_machine to one planner's machines via the primary_user column.
+
+    person is the front-end label ("Kari"/"Mark") or the lowercase identity;
+    matched case-insensitively against primary_user. When person is falsy or the
+    column is absent, the frame is returned unchanged (legacy whole-roster view).
+    """
+    if not person or "primary_user" not in df_machine.columns:
+        return df_machine
+    target = str(person).strip().lower()
+    return df_machine[df_machine["primary_user"].astype(str).str.strip().str.lower() == target]
+
+
+def _resolve_set_machines(df_machine, set_id, person=None):
+    """Return the machine_id list for a set_id, or None when no set is given.
+
+    When `person` is given, the set is further narrowed to that planner's
+    machines (primary_user). This is the crux of the per-planner scoping: in a
+    set that two planners share (e.g. NFLD A1 = Mark + Kari), Kari rescheduling
+    set A1 only touches HER machines; Mark's rows in A1 are preserved verbatim.
+    """
     if set_id is None or str(set_id).strip() == "":
         return None
     if "set_id" not in df_machine.columns:
         raise ValueError("df_machine has no set_id column")
-    machines = (
-        df_machine[df_machine["set_id"].astype(str) == str(set_id)]["machine_id"].astype(str).tolist()
-    )
+    df_set = df_machine[df_machine["set_id"].astype(str) == str(set_id)]
+    df_set = _filter_by_person(df_set, person)
+    machines = df_set["machine_id"].astype(str).tolist()
     if not machines:
-        raise ValueError(f"set_id '{set_id}' matched no machines")
+        who = f" for planner '{person}'" if person else ""
+        raise ValueError(f"set_id '{set_id}'{who} matched no machines")
     return machines
 
 
@@ -598,7 +624,10 @@ def run_autoschedule(site: str, step: int, set_id=None, person=None, token: str 
     df_downtime["downtime_end"] = pd.to_datetime(df_downtime["downtime_end"])
 
     # ── resolve machine-set scope (Task 2) ──
-    machine_id_list = _resolve_set_machines(df_machine, set_id)
+    # Scope to the chosen set AND the running planner's machines, so a shared set
+    # (e.g. NFLD A1 = Mark + Kari) only reschedules the caller's machines; the
+    # other planner's rows in that set are carried forward untouched.
+    machine_id_list = _resolve_set_machines(df_machine, set_id, person=person)
     scoped = machine_id_list is not None
     if scoped:
         df_old_scoped = df_schedule_old[

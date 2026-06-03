@@ -22,13 +22,13 @@ const OPTIONS: IdentityOption[] = [
 	{
 		id: 'kari',
 		label: 'I am Kari',
-		description: 'Editor for NFLD A–C machines + all of WTBY.',
+		description: 'Editor for the machines assigned to Kari (Northfield + Waterbury).',
 		icon: <UserCog size={24} />,
 	},
 	{
 		id: 'mark',
 		label: 'I am Mark',
-		description: 'Editor for NFLD D–Z machines. View-only on WTBY.',
+		description: 'Editor for the machines assigned to Mark (Northfield).',
 		icon: <UserCog size={24} />,
 	},
 	{
