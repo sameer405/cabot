@@ -1,0 +1,20 @@
+# RapidCanvas Configuration — UNIFIED app (auto-schedule + claims + vacation)
+#
+# Copy this file to `.rapidcanvas` (same directory) and fill in the IDs for the
+# target you create during platform cleanup, OR generate it automatically:
+#
+#     RAPIDCANVAS_API_KEY=... bash infra/rc-init.sh --app-dir unified
+#
+# The deploy scripts in this directory read `$SCRIPT_DIR/.rapidcanvas`.
+
+# Project
+PROJECT_ID=<fill: RC project id for the unified app>
+
+# Backend (FastAPI) — merged app at repo-root backend/
+backendPath=backend
+FASTAPI_ID=<fill: FastAPI app id>
+API_PREFIX=
+
+# Frontend (DataApp) — merged app at repo-root frontend/
+dashboardPath=frontend
+DATAAPP_ID=<fill: DataApp id>
