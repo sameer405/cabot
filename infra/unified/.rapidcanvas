@@ -1,0 +1,13 @@
+# RapidCanvas Configuration — UNIFIED app, project: Cabot Hosiery Mills - Demo
+
+# Project
+PROJECT_ID=d7f3a4aa-6873-45a5-96fc-707cdd7e863c
+
+# Backend (FastAPI) — cabot-fastapi-multiuser
+backendPath=backend
+FASTAPI_ID=e06073cd-6781-4599-be0c-f6fcd6dbb932
+API_PREFIX=
+
+# Frontend (DataApp) — Cabot DataApp - Dev
+dashboardPath=frontend
+DATAAPP_ID=a807a13c-7c6e-4027-82f0-6260119849cf
