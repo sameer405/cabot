@@ -58,6 +58,7 @@ import FilterModal from './components/FilterModal';
 import MoveToUnscheduledDialog from './components/MoveToUnscheduledDialog';
 import AbandonMOsDialog from './components/AbandonMOsDialog';
 import ConflictModal from './components/ConflictModal';
+import ConfigMismatchDialog, { ConfigMismatchInfo } from './components/ConfigMismatchDialog';
 
 // Keyframes for animations
 const pulseAnimation = keyframes`
@@ -94,6 +95,20 @@ const extractConfigPart = (config: string | undefined | null): string => {
 	return config;
 };
 
+/**
+ * True when a queue MO's configuration conflicts with the target machine's
+ * configuration (Kari's mismatch warning). Compares only the config part
+ * (e.g. "M07") — the location prefix is already split by page so it never
+ * enters the check. When either side is unknown/empty we cannot tell, so we
+ * return false (no false-positive nag).
+ */
+const isConfigMismatch = (machineConfig: string | undefined | null, moConfig: string | undefined | null): boolean => {
+	const m = extractConfigPart(machineConfig);
+	const o = extractConfigPart(moConfig);
+	if (!m || !o) return false;
+	return m !== o;
+};
+
 const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ location }) => {
 	const [shuffleMode, setShuffleMode] = useState(false);
 	const queryClient = useQueryClient();
@@ -128,6 +143,12 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		open: boolean;
 		duplicates: DuplicateMoDescriptor[];
 	}>({ open: false, duplicates: [] });
+	// Config-mismatch warning (Kari): when a queue MO is scheduled onto a machine
+	// whose config differs. Holds the deferred commit until the planner confirms.
+	const [configMismatchDialog, setConfigMismatchDialog] = useState<{
+		info: ConfigMismatchInfo;
+		onProceed: () => void;
+	} | null>(null);
 	// "My Machines" toggle — only meaningful for Kari/Mark. Hides non-owned machine rows.
 	// Default ON for schedulers (per spec §4.1.1: "sees only their assigned machines by default,
 	// but can select to view all machines as well"). Other/unknown identity defaults OFF.
@@ -491,13 +512,25 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	// droppable rows so a planner can add MOs to them. Pure display — no CSV write.
 	// Depends on predictionData too: update() resets `machines` to the schedule-
 	// derived set on each refresh, so we must re-append the empty machines after.
+	//
+	// We also ENRICH the schedule-derived machines with the roster's set_id and
+	// primary_user (owner): the schedule CSV (df_schedule_final) carries no set_id
+	// column, so transformPredictionData leaves machine.set empty — which made the
+	// "Set" filter come up empty. df_machine.csv is the source of truth for both,
+	// so copy them onto every machine the schedule already produced.
 	useEffect(() => {
 		if (!machineListData || machineListData.length === 0) return;
 		setMachines((prev) => {
+			const rosterById = new Map(machineListData.map((m) => [m.id, m]));
+			const enriched = prev.map((m) => {
+				const r = rosterById.get(m.id);
+				if (!r) return m;
+				if (m.set && m.owner) return m;
+				return { ...m, set: m.set || r.set, owner: m.owner || r.owner };
+			});
 			const have = new Set(prev.map((m) => m.id));
 			const additions = machineListData.filter((m) => !have.has(m.id));
-			if (additions.length === 0) return prev;
-			return [...prev, ...additions];
+			return additions.length === 0 ? enriched : [...enriched, ...additions];
 		});
 	}, [machineListData, predictionData]);
 
@@ -2022,7 +2055,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 
 	// Handle appending multiple unscheduled MOs to a machine
 	const handleAppendQueueMOsToMachine = useCallback(
-		(targetMachineId: string) => {
+		(targetMachineId: string, force = false) => {
 			if (selectedQueueMOs.size === 0) return;
 
 			// Get selected queue MOs
@@ -2034,6 +2067,31 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			if (!targetMachine) {
 				alert(`Machine ${targetMachineId} not found`);
 				return;
+			}
+
+			// Config-mismatch warning (Kari): if any selected MO's config differs
+			// from the target machine, ask before committing. `force` is set by the
+			// dialog's Proceed so the second call skips the check.
+			if (!force) {
+				const mismatched = mosToAppend.filter((mo) => isConfigMismatch(targetMachine.config, mo.machineConfig));
+				if (mismatched.length > 0) {
+					const moConfig = Array.from(
+						new Set(mismatched.map((mo) => extractConfigPart(mo.machineConfig))),
+					).join(', ');
+					setConfigMismatchDialog({
+						info: {
+							machineId: targetMachineId,
+							machineConfig: extractConfigPart(targetMachine.config),
+							moConfig,
+							moCount: mosToAppend.length,
+						},
+						onProceed: () => {
+							setConfigMismatchDialog(null);
+							handleAppendQueueMOsToMachine(targetMachineId, true);
+						},
+					});
+					return;
+				}
 			}
 
 			// Get target machine's existing MOs, sorted by start time
@@ -2680,6 +2738,144 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			});
 	}, [visibleMOs]);
 
+	// Commits a single queue MO onto a machine at dropDate. Extracted from
+	// handleDrop so the config-mismatch warning (Kari) can defer it: the dialog's
+	// Proceed re-runs exactly this with the same inputs.
+	const commitQueueDrop = useCallback(
+		(queueMO: QueueMO, targetMachineId: string, dropDate: Date) => {
+			const targetMachineMOs = scheduledMOs
+				.filter((mo) => mo.machineId === targetMachineId)
+				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+
+			const newMODuration = queueMO.estimatedDuration * 60 * 60 * 1000; // Convert hours to milliseconds
+
+			// Find the MO that should come before the new one:
+			// 1. MOs that end before or at dropDate
+			// 2. MOs that contain dropDate (startTime <= dropDate && endTime > dropDate)
+			const previousMO = targetMachineMOs
+				.filter((mo) => mo.endTime <= dropDate || (mo.startTime <= dropDate && mo.endTime > dropDate))
+				.sort((a, b) => b.endTime.getTime() - a.endTime.getTime())[0];
+
+			// Place the new MO after the previous one, or at dropDate if no previous MO
+			let startTime: Date;
+			let endTime: Date;
+			if (previousMO) {
+				// Always place after the previous MO's end time
+				startTime = new Date(previousMO.endTime);
+			} else {
+				startTime = new Date(dropDate);
+				startTime.setHours(6, 0, 0, 0);
+			}
+
+			endTime = new Date(startTime.getTime() + newMODuration);
+
+			// Find all MOs that would overlap with the new MO (any MO that starts before newMO.endTime and ends after newMO.startTime)
+			// Exclude the previousMO from overlapping check since we're placing after it
+			const overlappingMOs = targetMachineMOs.filter((mo) => {
+				if (previousMO && mo.id === previousMO.id) {
+					return false; // Don't count the previous MO as overlapping
+				}
+				return mo.startTime < endTime && mo.endTime > startTime;
+			});
+
+			// Shift all overlapping MOs to the right
+			let updatedMOs = [...scheduledMOs];
+			if (overlappingMOs.length > 0) {
+				// Find the earliest start time of overlapping MOs
+				const earliestOverlapStart = overlappingMOs.reduce((earliest, mo) => {
+					return mo.startTime < earliest ? mo.startTime : earliest;
+				}, overlappingMOs[0].startTime);
+
+				// Calculate shift amount: how much we need to shift to place new MO before the overlapping ones
+				const shiftAmount = endTime.getTime() - earliestOverlapStart.getTime();
+
+				// Shift all MOs that start at or after the earliest overlap start time
+				updatedMOs = updatedMOs.map((mo) => {
+					if (mo.machineId === targetMachineId && mo.startTime >= earliestOverlapStart) {
+						const newStart = new Date(mo.startTime.getTime() + shiftAmount);
+						const duration = mo.endTime.getTime() - mo.startTime.getTime();
+						return {
+							...mo,
+							startTime: newStart,
+							endTime: new Date(newStart.getTime() + duration),
+						};
+					}
+					return mo;
+				});
+			}
+
+			const { color: blockColor } = getEventTypeColorAndLabel(undefined, queueMO.sku);
+			// Preserve legacy_id and original CSV payload when dragging from unscheduled to Gantt.
+			let originalCsvRow = queueMO.originalCsvRow ? { ...queueMO.originalCsvRow } : {};
+			if (queueMO.legacyId || queueMO.originalLegacyId) {
+				const legacyIdValue = queueMO.originalLegacyId || queueMO.legacyId;
+				if (
+					legacyIdValue &&
+					String(legacyIdValue).trim() &&
+					String(legacyIdValue).trim().toLowerCase() !== 'unknown'
+				) {
+					originalCsvRow.legacy_id = legacyIdValue;
+					originalCsvRow['legacy_id'] = legacyIdValue;
+				}
+			}
+
+			const scheduledMO: ScheduledMO = {
+				id: queueMO.id,
+				machineId: targetMachineId,
+				sku: queueMO.sku,
+				style: queueMO.style,
+				color: queueMO.color,
+				size: queueMO.size,
+				quantity: queueMO.quantity,
+				priority: queueMO.priority,
+				startTime: startTime,
+				endTime: endTime,
+				duration: queueMO.estimatedDuration,
+				locked: false,
+				blockColor: blockColor,
+				event_type: undefined,
+				originalMo: queueMO.originalMo,
+				originalProgram: queueMO.originalProgram,
+				originalCsvRow: originalCsvRow,
+				printed: false,
+			};
+
+			// Add the new MO and sort
+			updatedMOs.push(scheduledMO);
+			updatedMOs.sort((a, b) => {
+				if (a.machineId !== b.machineId) {
+					return a.machineId.localeCompare(b.machineId);
+				}
+				return a.startTime.getTime() - b.startTime.getTime();
+			});
+
+			setScheduledMOs(updatedMOs);
+			setQueueMOs((prev) => prev.filter((mo) => mo.id !== queueMO.id));
+			setDraggedQueueMO(null);
+			setQueueDragPosition(null);
+
+			// Layer 3: optimistic placement above; now fire the atomic claim. If the
+			// other planner already grabbed this MO, roll back the placement. Lives
+			// here (not in handleDrop) so the config-mismatch dialog's Proceed path
+			// is claimed too.
+			if (claims.enabled) {
+				const moId = queueMO.id;
+				claims.acquireClaim(moId, targetMachineId).then((result) => {
+					if (!result.ok) {
+						// Rollback: remove the optimistic block, put the MO back in the queue.
+						setScheduledMOs((prev) => prev.filter((m) => m.id !== moId));
+						setQueueMOs((prev) => (prev.some((m) => m.id === moId) ? prev : [queueMO, ...prev]));
+						showToast(
+							`${result.conflict.claimed_by} just scheduled MO ${moId} on ${result.conflict.machine_id} — your queue is refreshing.`,
+							'warning',
+						);
+					}
+				});
+			}
+		},
+		[scheduledMOs, claims, showToast],
+	);
+
 	const handleDrop = useCallback(
 		(e: React.DragEvent, targetMachineId: string, timelineContainer?: HTMLDivElement) => {
 			e.preventDefault();
@@ -2895,166 +3091,25 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					return;
 				}
 
-				// Check if machine config matches, but allow scheduling anyway with a warning
-				// The user can manually schedule to any machine, and the system will handle compatibility
-				if (targetMachine.config !== queueMO.machineConfig) {
-					// Optional: Show a warning but allow scheduling
-					// Uncomment the line below if you want to block incompatible configs
-					// alert(
-					// 	`Warning: Machine config mismatch (${targetMachine.config} vs ${queueMO.machineConfig}). Scheduling anyway...`,
-					// );
-				}
-
-				const targetMachineMOs = scheduledMOs
-					.filter((mo) => mo.machineId === targetMachineId)
-					.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
-
-				const newMODuration = queueMO.estimatedDuration * 60 * 60 * 1000; // Convert hours to milliseconds
-
-				// Find the MO that should come before the new one:
-				// 1. MOs that end before or at dropDate
-				// 2. MOs that contain dropDate (startTime <= dropDate && endTime > dropDate)
-				const previousMO = targetMachineMOs
-					.filter((mo) => mo.endTime <= dropDate || (mo.startTime <= dropDate && mo.endTime > dropDate))
-					.sort((a, b) => b.endTime.getTime() - a.endTime.getTime())[0];
-
-				// Place the new MO after the previous one, or at dropDate if no previous MO
-				let startTime: Date;
-				let endTime: Date;
-				if (previousMO) {
-					// Always place after the previous MO's end time
-					startTime = new Date(previousMO.endTime);
-				} else {
-					startTime = new Date(dropDate);
-					startTime.setHours(6, 0, 0, 0);
-				}
-
-				endTime = new Date(startTime.getTime() + newMODuration);
-
-				// Find all MOs that would overlap with the new MO (any MO that starts before newMO.endTime and ends after newMO.startTime)
-				// Exclude the previousMO from overlapping check since we're placing after it
-				const overlappingMOs = targetMachineMOs.filter((mo) => {
-					if (previousMO && mo.id === previousMO.id) {
-						return false; // Don't count the previous MO as overlapping
-					}
-					return mo.startTime < endTime && mo.endTime > startTime;
-				});
-
-				// Shift all overlapping MOs to the right
-				let updatedMOs = [...scheduledMOs];
-				if (overlappingMOs.length > 0) {
-					// Find the earliest start time of overlapping MOs
-					const earliestOverlapStart = overlappingMOs.reduce((earliest, mo) => {
-						return mo.startTime < earliest ? mo.startTime : earliest;
-					}, overlappingMOs[0].startTime);
-
-					// Calculate shift amount: how much we need to shift to place new MO before the overlapping ones
-					const shiftAmount = endTime.getTime() - earliestOverlapStart.getTime();
-
-					// Shift all MOs that start at or after the earliest overlap start time
-					updatedMOs = updatedMOs.map((mo) => {
-						if (mo.machineId === targetMachineId && mo.startTime >= earliestOverlapStart) {
-							const newStart = new Date(mo.startTime.getTime() + shiftAmount);
-							const duration = mo.endTime.getTime() - mo.startTime.getTime();
-							return {
-								...mo,
-								startTime: newStart,
-								endTime: new Date(newStart.getTime() + duration),
-							};
-						}
-						return mo;
+				// Config-mismatch warning (Kari): if the MO's config differs from the
+				// target machine, ask before committing. Overriding stays possible.
+				if (isConfigMismatch(targetMachine.config, queueMO.machineConfig)) {
+					setConfigMismatchDialog({
+						info: {
+							machineId: targetMachineId,
+							machineConfig: extractConfigPart(targetMachine.config),
+							moConfig: extractConfigPart(queueMO.machineConfig),
+							moCount: 1,
+						},
+						onProceed: () => {
+							setConfigMismatchDialog(null);
+							commitQueueDrop(queueMO, targetMachineId, dropDate);
+						},
 					});
+					return;
 				}
 
-				const { color: blockColor } = getEventTypeColorAndLabel(undefined, queueMO.sku);
-				// Preserve legacy_id and original CSV payload when dragging from unscheduled to Gantt.
-				let originalCsvRow = queueMO.originalCsvRow ? { ...queueMO.originalCsvRow } : {};
-				if (queueMO.legacyId || queueMO.originalLegacyId) {
-					const legacyIdValue = queueMO.originalLegacyId || queueMO.legacyId;
-					if (
-						legacyIdValue &&
-						String(legacyIdValue).trim() &&
-						String(legacyIdValue).trim().toLowerCase() !== 'unknown'
-					) {
-						originalCsvRow.legacy_id = legacyIdValue;
-						originalCsvRow['legacy_id'] = legacyIdValue;
-					}
-				}
-
-				const scheduledMO: ScheduledMO = {
-					id: queueMO.id,
-					machineId: targetMachineId,
-					sku: queueMO.sku,
-					style: queueMO.style,
-					color: queueMO.color,
-					size: queueMO.size,
-					quantity: queueMO.quantity,
-					priority: queueMO.priority,
-					startTime: startTime,
-					endTime: endTime,
-					duration: queueMO.estimatedDuration,
-					locked: false,
-					blockColor: blockColor,
-					event_type: undefined,
-					originalMo: queueMO.originalMo,
-					originalProgram: queueMO.originalProgram,
-					originalCsvRow: originalCsvRow,
-					printed: false,
-				};
-
-				// Add the new MO and sort
-				updatedMOs.push(scheduledMO);
-				updatedMOs.sort((a, b) => {
-					if (a.machineId !== b.machineId) {
-						return a.machineId.localeCompare(b.machineId);
-					}
-					return a.startTime.getTime() - b.startTime.getTime();
-				});
-
-				setScheduledMOs(updatedMOs);
-				setQueueMOs((prev) => prev.filter((mo) => mo.id !== moId));
-				setDraggedQueueMO(null);
-				setQueueDragPosition(null);
-
-				// Layer 3: optimistic placement above; now fire the atomic claim. If the
-				// other planner already grabbed this MO, roll back the placement.
-				if (claims.enabled) {
-					const queueSnapshot = queueMOs;
-					const placedSnapshot = scheduledMO;
-					claims.acquireClaim(moId, targetMachineId).then((result) => {
-						if (!result.ok) {
-							// Rollback: remove the optimistic block, put the MO back in the queue.
-							setScheduledMOs((prev) => prev.filter((m) => m.id !== moId));
-							setQueueMOs((prev) =>
-								prev.some((m) => m.id === moId)
-									? prev
-									: [
-											queueSnapshot.find((m) => m.id === moId) ?? {
-												// Fallback: synthesize a minimal QueueMO from the scheduled snapshot.
-												id: placedSnapshot.id,
-												sku: placedSnapshot.sku,
-												style: placedSnapshot.style,
-												color: placedSnapshot.color,
-												size: placedSnapshot.size,
-												quantity: placedSnapshot.quantity,
-												priority: placedSnapshot.priority,
-												dueDate: placedSnapshot.endTime,
-												estimatedDuration: placedSnapshot.duration,
-												machineConfig: placedSnapshot.originalConfigId ?? '',
-												location: targetMachine.facility,
-												originalMo: placedSnapshot.originalMo,
-												originalProgram: placedSnapshot.originalProgram,
-											} as QueueMO,
-											...prev,
-										],
-							);
-							showToast(
-								`${result.conflict.claimed_by} just scheduled MO ${moId} on ${result.conflict.machine_id} — your queue is refreshing.`,
-								'warning',
-							);
-						}
-					});
-				}
+				commitQueueDrop(queueMO, targetMachineId, dropDate);
 			}
 		},
 		[
@@ -3071,6 +3126,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			claims,
 			showToast,
 			canEditMachineInSite,
+			commitQueueDrop,
 		],
 	);
 
@@ -3311,10 +3367,23 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				}}
 			/>
 
+			<ConfigMismatchDialog
+				open={configMismatchDialog !== null}
+				info={configMismatchDialog?.info ?? null}
+				onCancel={() => {
+					// Abort the pending schedule and clear any dangling drag state.
+					setConfigMismatchDialog(null);
+					setDraggedQueueMO(null);
+					setQueueDragPosition(null);
+				}}
+				onProceed={() => configMismatchDialog?.onProceed()}
+			/>
+
 			<SetPickerDialog
 				open={pendingAutoStep !== null}
 				site={(selectedLocations[0] ?? ScheduleFacilityCode.NFLD) === ScheduleFacilityCode.WTBY ? 'wtby' : 'nfld'}
 				step={pendingAutoStep}
+				person={identity && identity !== 'other' ? identity : undefined}
 				isRunning={autoScheduleMutation.isPending}
 				onClose={() => setPendingAutoStep(null)}
 				onConfirm={runAutoScheduleForSet}

@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import {
-	NFLD_PLANNER_PREFIX,
-	PLANNER_IDENTITY_STORAGE_KEY,
-	PlannerIdentity,
-	WTBY_EDITABLE_BY,
-} from '../utils/constants';
+import { PLANNER_IDENTITY_STORAGE_KEY, PlannerIdentity } from '../utils/constants';
 import { ScheduleSite } from '../utils/scheduleLocation';
+import { getMachineOwner, siteHasMachinesFor } from '../utils/machineOwnership';
 import useVacation, { VacationCoverage } from './useVacation';
 
 // ─── Module-level state ─────────────────────────────────────────────────────
@@ -113,14 +109,10 @@ export const usePlannerIdentity = (): UsePlannerIdentityResult => {
 				if (identity === coverage.onVacation) return false;
 				if (identity === coverage.covering) return true;
 			}
-			if (site === ScheduleSite.Waterbury) {
-				return WTBY_EDITABLE_BY.includes(identity);
-			}
-			if (site === ScheduleSite.Northfield) {
-				if (identity === 'kari') return NFLD_PLANNER_PREFIX.kari.test(machineId);
-				if (identity === 'mark') return NFLD_PLANNER_PREFIX.mark.test(machineId);
-			}
-			return false;
+			// Data-driven: a machine is editable iff its df_machine.primary_user
+			// equals the current identity. Replaces the old id-prefix guess; works
+			// uniformly across both sites and shared sets (e.g. NFLD A1).
+			return getMachineOwner(site, machineId) === identity;
 		},
 		[identity, coverage],
 	);
@@ -133,9 +125,8 @@ export const usePlannerIdentity = (): UsePlannerIdentityResult => {
 				if (identity === coverage.onVacation) return false;
 				if (identity === coverage.covering) return true;
 			}
-			if (site === ScheduleSite.Waterbury) return WTBY_EDITABLE_BY.includes(identity);
-			if (site === ScheduleSite.Northfield) return identity === 'kari' || identity === 'mark';
-			return false;
+			// Editable iff the identity owns at least one machine in this site.
+			return siteHasMachinesFor(site, identity);
 		},
 		[identity, coverage],
 	);

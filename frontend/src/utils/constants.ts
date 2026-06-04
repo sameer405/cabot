@@ -146,13 +146,6 @@ export const PLANNER_IDENTITY_LABEL: Record<PlannerIdentity, string> = {
 	other: 'Other',
 };
 
-// NFLD machine ownership by machine_id prefix.
-// Initial defaults: Kari owns A–C, Mark owns D–Z.
-// To change ownership, update these regexes only — the rest of the app reads them.
-export const NFLD_PLANNER_PREFIX: Record<'kari' | 'mark', RegExp> = {
-	kari: /^[A-C]/,
-	mark: /^[D-Z]/,
-};
-
-// Identities that may edit WTBY. Kari owns all of WTBY; Mark and Other are read-only.
-export const WTBY_EDITABLE_BY: readonly PlannerIdentity[] = ['kari'] as const;
+// Machine ownership is no longer a machine_id-prefix guess — it comes from the
+// real `primary_user` column in df_machine.csv. See utils/machineOwnership.ts
+// (registry populated by useMachineList) and usePlannerIdentity (reads it).

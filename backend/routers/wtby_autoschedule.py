@@ -23,9 +23,9 @@ def _token(request: Request):
 
 
 @router.get("/api/v1/autoschedule/wtby/sets", response_model=typing.Any)
-async def autoschedule_sets(request: Request):
+async def autoschedule_sets(request: Request, person: str = None):
     context = Helpers.getOrCreateContext(contextId="contextId", localVars=locals())
-    return get_machine_sets(site=_SITE, token=_token(request), context=context)
+    return get_machine_sets(site=_SITE, person=person, token=_token(request), context=context)
 
 
 @router.post("/api/v1/autoschedule/wtby", response_model=typing.Any)

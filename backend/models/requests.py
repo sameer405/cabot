@@ -38,18 +38,20 @@ class FinalizeScheduleRequest(BaseModel):
 class AutoScheduleRequest(BaseModel):
     """Payload for POST /api/v1/autoschedule/{site}.
 
-    Runs ONE matching step for the site. `set_id` is reserved for Task 2
-    (scope the run to a single machine set) and ignored for now.
+    Runs ONE matching step for the site. When `set_id` is given, the run is
+    scoped to that machine set AND `schedule_person`'s machines within it
+    (df_machine.primary_user) — so a set shared by both planners only reschedules
+    the caller's machines.
     """
 
     step: int = Field(..., ge=1, le=4, description="Matching step to run: 1=SKU, 2=style-color, 3=style-size, 4=product-family")
     set_id: Optional[str] = Field(
         None,
-        description="Machine set to scope the run to. Reserved for Task 2; ignored for now.",
+        description="Machine set to scope the run to. Combined with schedule_person to scope to the caller's machines in that set.",
     )
     schedule_person: Optional[str] = Field(
         None,
-        description="Planner who ran it (Kari/Mark). Stamped on the rows this run schedules.",
+        description="Planner who ran it (Kari/Mark). Scopes a set run to their machines and is stamped on the rows this run schedules.",
     )
 
 

@@ -32,11 +32,20 @@ async def local_download(path: str):
     """Serve a CSV from data/<path>. Returns 404 if not found.
 
     Browsers request these via signed-URL shims in dev mode.
+
+    No-store headers: the data/ CSVs change on disk whenever the user re-syncs
+    or the engine writes. The signed-URL shim returns the same URL every time, so
+    without this the browser keeps serving a stale cached copy and a re-sync
+    wouldn't show up until a hard refresh.
     """
     full = _safe_local_path(path)
     if not full.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {path}")
-    return FileResponse(full, media_type="text/csv")
+    return FileResponse(
+        full,
+        media_type="text/csv",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"},
+    )
 
 
 @router.put("/local/upload/{path:path}")
