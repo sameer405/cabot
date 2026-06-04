@@ -485,13 +485,25 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	// droppable rows so a planner can add MOs to them. Pure display — no CSV write.
 	// Depends on predictionData too: update() resets `machines` to the schedule-
 	// derived set on each refresh, so we must re-append the empty machines after.
+	//
+	// We also ENRICH the schedule-derived machines with the roster's set_id and
+	// primary_user (owner): the schedule CSV (df_schedule_final) carries no set_id
+	// column, so transformPredictionData leaves machine.set empty — which made the
+	// "Set" filter come up empty. df_machine.csv is the source of truth for both,
+	// so copy them onto every machine the schedule already produced.
 	useEffect(() => {
 		if (!machineListData || machineListData.length === 0) return;
 		setMachines((prev) => {
+			const rosterById = new Map(machineListData.map((m) => [m.id, m]));
+			const enriched = prev.map((m) => {
+				const r = rosterById.get(m.id);
+				if (!r) return m;
+				if (m.set && m.owner) return m;
+				return { ...m, set: m.set || r.set, owner: m.owner || r.owner };
+			});
 			const have = new Set(prev.map((m) => m.id));
 			const additions = machineListData.filter((m) => !have.has(m.id));
-			if (additions.length === 0) return prev;
-			return [...prev, ...additions];
+			return additions.length === 0 ? enriched : [...enriched, ...additions];
 		});
 	}, [machineListData, predictionData]);
 
