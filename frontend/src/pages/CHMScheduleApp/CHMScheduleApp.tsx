@@ -4,6 +4,8 @@ import { Eye } from 'lucide-react';
 import { DragDropContext, DragStart, DropResult, DragUpdate } from '@hello-pangea/dnd';
 import usePredictionResults, { QUERY_KEY_PREDICTION_RESULTS } from '../../hooks/usePredictionResults';
 import useMachineList from '../../hooks/useMachineList';
+import useMOStatus, { normalizeMoKey } from '../../hooks/useMOStatus';
+import useRunningProgress from '../../hooks/useRunningProgress';
 import useUnscheduledMos, { QUERY_KEY_UNSCHEDULED_MOS } from '../../hooks/useUnscheduledMos';
 import useMachineRemainingCapacity from '../../hooks/useMachineRemainingCapacity';
 import useSaveSchedule from '../../hooks/useSaveSchedule';
@@ -117,6 +119,11 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	// Full machine roster from df_machine.csv — used to surface machines that
 	// currently carry no MOs (F1). The schedule CSVs alone omit them.
 	const { data: machineListData } = useMachineList();
+	// MO-status sync (mo_status_1.csv) → Map<mo, isPrinted>; drives the PRINTED badge.
+	const { data: moStatusData } = useMOStatus();
+	// Live machine-progress sync (df_running_progress.csv) → Map<mo, {completed,target}>;
+	// drives the completed/total pair count on each card.
+	const { data: runningProgressData } = useRunningProgress();
 	const { data: unscheduledMosData, isPending: isUnscheduledMosPending } = useUnscheduledMos();
 	const {
 		data: machineRemainingCapacityData,
@@ -533,6 +540,36 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			return additions.length === 0 ? enriched : [...enriched, ...additions];
 		});
 	}, [machineListData, predictionData]);
+
+	// Enrich scheduled MOs with the two 5-minute sync tables that aren't columns on
+	// the schedule CSV: the PRINTED flag (mo_status_1.csv) and the live pair-progress
+	// (df_running_progress.csv). Both join by raw MO id (originalMo).
+	//
+	// Like the machine-roster enrichment above, this depends on predictionData so it
+	// re-applies after update() rebuilds scheduledMOs from a fresh schedule. update()
+	// runs first (declared earlier) and sets scheduledMOs to a plain value; the
+	// functional updater here then receives that fresh array within the same batch.
+	//
+	// Progress fill rules (Fuge): a running MO shows its completed_pieces; a scheduled
+	// MO with no running reading is "future" → 0; a queue/other MO stays untouched.
+	useEffect(() => {
+		if (!moStatusData && !runningProgressData) return;
+		setScheduledMOs((prev) =>
+			prev.map((mo) => {
+				const key = normalizeMoKey(mo.originalMo);
+				const printed = moStatusData?.has(key) ? moStatusData.get(key)! : mo.printed;
+				let completedPairs = mo.completedPairs;
+				// Changeover/downtime blocks aren't real work orders — leave their pair
+				// count alone (no "0/0" on a changeover).
+				if (runningProgressData && !isDowntimeOrChangeover(mo.event_type)) {
+					const progress = runningProgressData.get(key);
+					completedPairs = progress ? progress.completed : 0;
+				}
+				if (printed === mo.printed && completedPairs === mo.completedPairs) return mo;
+				return { ...mo, printed, completedPairs };
+			}),
+		);
+	}, [moStatusData, runningProgressData, predictionData]);
 
 	// Update queueMOs when unscheduled MOs data changes
 	useEffect(() => {
@@ -2175,12 +2212,37 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			setQueueMOs(updatedQueueMOs);
 			setSelectedQueueMOs(new Set()); // Clear selection
 
+			// Layer 3: optimistic placement above; now fire the atomic claims in one
+			// batch — same protection the drag-drop path has (see handleQueueMODrop).
+			// Any MO the other planner grabbed first is rolled back to the queue.
+			if (claims.enabled) {
+				claims
+					.batchAcquire(newScheduledMOs.map((mo) => ({ mo_id: mo.id, machine_id: targetMachineId })))
+					.then(({ conflicts }) => {
+						if (conflicts.length === 0) return;
+						const conflictedIds = new Set(conflicts.map((c) => c.mo_id));
+						setScheduledMOs((prev) => prev.filter((m) => !conflictedIds.has(m.id)));
+						setQueueMOs((prev) => {
+							const returning = mosToAppend.filter(
+								(mo) => conflictedIds.has(mo.id) && !prev.some((m) => m.id === mo.id),
+							);
+							return [...returning, ...prev];
+						});
+						const first = conflicts[0];
+						const others = conflicts.length - 1;
+						showToast(
+							`${first.claimed_by} just scheduled MO ${first.mo_id}${others > 0 ? ` (+${others} more)` : ''} — returned to your queue.`,
+							'warning',
+						);
+					});
+			}
+
 			showToast(
 				`Appended ${mosToAppend.length} MO${mosToAppend.length !== 1 ? 's' : ''} to ${targetMachineId}`,
 				'success',
 			);
 		},
-		[selectedQueueMOs, queueMOs, scheduledMOs, machineMap, timelineStart, showToast],
+		[selectedQueueMOs, queueMOs, scheduledMOs, machineMap, timelineStart, showToast, claims],
 	);
 
 	// Handle moving multiple scheduled MOs to unscheduled
@@ -3418,12 +3480,6 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					onSyncQueue={handleSyncQueue}
 					isSyncingQueue={syncQueueMutation.isPending}
 					canSyncQueue={identity === 'kari' || identity === 'mark' || identity === 'other'}
-					isScheduler={identity === 'kari' || identity === 'mark'}
-					myMachinesOnly={myMachinesOnly}
-					onToggleMyMachinesOnly={() => {
-						myMachinesOnlyTouchedRef.current = true;
-						setMyMachinesOnly((v) => !v);
-					}}
 				/>
 
 				{/* Right Side - Table on top, Gantt below */}

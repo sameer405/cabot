@@ -79,14 +79,38 @@ export const getMachineConfigColor = (config: string | undefined | null): string
 const colorCache = new Map<string, string>();
 
 // Dedicated colors for non-run event types.
+// Customer-specified changeover palette (Kari, 2026-06-07): size=green, color=yellow, style=cyan.
 const CHANGEOVER_COLORS = {
-	size: '#DC2626', // Red
-	color: '#0D9488', // Teal
-	style: '#2563EB', // Blue
+	size: '#2AD95D', // Green — size change
+	color: '#FFFD55', // Yellow — color change
+	style: '#33CEFF', // Cyan — style change
 } as const;
 
 // Reserved colors for specific event types - these should not be used for run events
 const reservedColors = ['#808080', CHANGEOVER_COLORS.size, CHANGEOVER_COLORS.color, CHANGEOVER_COLORS.style]; // Gray + changeover colors
+
+/**
+ * Interpret a printed-flag value from any data source into a boolean.
+ *
+ * The MO-status sync (mo_status_1.csv) stores `is_printed` as the *string* "1.0"
+ * (a float serialized by pandas), not "1" or the integer 1. The previous
+ * string-branch only matched the literal "1"/"yes"/"true", so "1.0" fell through
+ * to `false` and every card read "not printed" even after the data was wired.
+ * Coerce numeric-looking strings via Number() so "1", "1.0", and 1 all count as
+ * printed, while "", "none", "nan", "0", "0.0" stay false.
+ */
+export const parsePrintedFlag = (value: unknown): boolean => {
+	if (typeof value === 'boolean') return value;
+	if (typeof value === 'number') return value === 1;
+	if (typeof value === 'string') {
+		const normalized = value.trim().toLowerCase();
+		if (normalized === '' || normalized === 'none' || normalized === 'nan') return false;
+		if (normalized === 'true' || normalized === 'yes' || normalized === 'y') return true;
+		const num = Number(normalized);
+		return !Number.isNaN(num) && num === 1;
+	}
+	return false;
+};
 
 // Original nice colors - use these first for better visual appearance
 // Filter out reserved colors
@@ -353,16 +377,6 @@ export interface PredictionDataItem {
 export const transformPredictionData = (
 	predictionData: PredictionDataItem[] | Record<string, string>[],
 ): { machines: Machine[]; scheduledMOs: ScheduledMO[]; queueMOs: QueueMO[] } => {
-	const parsePrintedFlag = (value: unknown): boolean => {
-		if (typeof value === 'boolean') return value;
-		if (typeof value === 'number') return value === 1;
-		if (typeof value === 'string') {
-			const normalized = value.trim().toLowerCase();
-			return normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'y';
-		}
-		return false;
-	};
-
 	// Create machines map from prediction data
 	const machinesMap = new Map<string, Machine>();
 	const scheduledMOs: ScheduledMO[] = [];

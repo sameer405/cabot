@@ -27,6 +27,17 @@ interface FilterOptions {
 	priorities: string[];
 }
 
+/** Individually toggleable filter fields. See FilterModalProps.visibleFilters. */
+export type FilterFieldKey =
+	| 'machineSeries'
+	| 'machines'
+	| 'set'
+	| 'machineConfig'
+	| 'style'
+	| 'color'
+	| 'size'
+	| 'priority';
+
 interface FilterModalProps {
 	open: boolean;
 	anchorEl: HTMLElement | null;
@@ -43,6 +54,8 @@ interface FilterModalProps {
 	/** Multi-user "My Machines" view-scope toggle. Only rendered when both props are set. */
 	myMachinesOnly?: boolean;
 	onToggleMyMachinesOnly?: () => void;
+	/** Subset of filter fields to render. Omit to show all (default). */
+	visibleFilters?: FilterFieldKey[];
 }
 
 const FilterModal: React.FC<FilterModalProps> = ({
@@ -59,10 +72,14 @@ const FilterModal: React.FC<FilterModalProps> = ({
 	placement = 'bottom-start',
 	myMachinesOnly = false,
 	onToggleMyMachinesOnly,
+	visibleFilters,
 }) => {
 	const theme = useTheme();
 	const [tempFilter, setTempFilter] = useState<QueueFilter>(queueFilter);
 	const [tempSelectedMachines, setTempSelectedMachines] = useState<string[]>(selectedMachines);
+
+	// Undefined = legacy behaviour, every field visible.
+	const show = (key: FilterFieldKey): boolean => !visibleFilters || visibleFilters.includes(key);
 
 	useEffect(() => {
 		if (open) {
@@ -233,10 +250,16 @@ const FilterModal: React.FC<FilterModalProps> = ({
 									overflow: 'hidden',
 								}}
 							>
-								{/* Header */}
-								<div className='p-6 border-b border-gray-200 bg-white flex items-center justify-between'>
-									<h3 className='font-bold text-lg text-gray-900'>{title}</h3>
-									<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+								{/* Header — actions live here (not in a footer) so an open Autocomplete
+								    dropdown can never cover Apply/Cancel (Davis feedback, June 2026). */}
+								<div className='px-6 pt-4 pb-3 border-b border-gray-200 bg-white'>
+									<div className='flex items-center justify-between'>
+										<h3 className='font-bold text-lg text-gray-900'>{title}</h3>
+										<IconButton onClick={handleCancel} size='small' sx={{ color: 'text.secondary' }}>
+											<X size={20} />
+										</IconButton>
+									</div>
+									<Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, mt: 1 }}>
 										<Button
 											variant='outlined'
 											size='small'
@@ -246,9 +269,17 @@ const FilterModal: React.FC<FilterModalProps> = ({
 										>
 											Reset
 										</Button>
-										<IconButton onClick={handleCancel} size='small' sx={{ color: 'text.secondary' }}>
-											<X size={20} />
-										</IconButton>
+										<Button onClick={handleCancel} variant='outlined' size='small' sx={{ minWidth: 80 }}>
+											Cancel
+										</Button>
+										<Button
+											onClick={handleApply}
+											variant='contained'
+											size='small'
+											sx={{ minWidth: 80, bgcolor: 'violet.600' }}
+										>
+											Apply
+										</Button>
 									</Box>
 								</div>
 
@@ -256,19 +287,25 @@ const FilterModal: React.FC<FilterModalProps> = ({
 								<div className='px-6 py-4 overflow-y-auto flex-1'>
 									<Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
 										{/* Machine Filters Section */}
-										<Typography
-											variant='caption'
-											sx={{
-												color: 'text.secondary',
-												fontWeight: 600,
-												textTransform: 'uppercase',
-												letterSpacing: 0.5,
-												fontSize: '0.7rem',
-												mb: 0.5,
-											}}
-										>
-											Machine Filters
-										</Typography>
+										{(onToggleMyMachinesOnly ||
+											show('machineSeries') ||
+											show('machines') ||
+											show('set') ||
+											show('machineConfig')) && (
+											<Typography
+												variant='caption'
+												sx={{
+													color: 'text.secondary',
+													fontWeight: 600,
+													textTransform: 'uppercase',
+													letterSpacing: 0.5,
+													fontSize: '0.7rem',
+													mb: 0.5,
+												}}
+											>
+												Machine Filters
+											</Typography>
+										)}
 
 										{/* My Machines view-scope toggle — applies INSTANTLY (unlike other filters
 										    in this modal which stage until Apply). It's a global view-scope
@@ -357,125 +394,147 @@ const FilterModal: React.FC<FilterModalProps> = ({
 											</Box>
 										)}
 
-										<Autocomplete
-											multiple
-											size='small'
-											options={filterOptions.machineSeries}
-											value={getFilterArray(tempFilter.machineSeries)}
-											onChange={(_event, value) => handleFilterChange('machineSeries', value)}
-											disableCloseOnSelect
-											slotProps={autocompleteSlotProps}
-											renderInput={(params) => <TextField {...params} label='Machine Series' />}
-											sx={baseAutocompleteSx}
-										/>
+										{show('machineSeries') && (
+											<Autocomplete
+												multiple
+												size='small'
+												options={filterOptions.machineSeries}
+												value={getFilterArray(tempFilter.machineSeries)}
+												onChange={(_event, value) => handleFilterChange('machineSeries', value)}
+												disableCloseOnSelect
+												slotProps={autocompleteSlotProps}
+												renderInput={(params) => <TextField {...params} label='Machine Series' />}
+												sx={baseAutocompleteSx}
+											/>
+										)}
 
-										<Autocomplete
-											multiple
-											size='small'
-											options={machineOptions}
-											value={tempSelectedMachines}
-											onChange={(_event, value) => setTempSelectedMachines(value)}
-											disableCloseOnSelect
-											slotProps={autocompleteSlotProps}
-											getOptionLabel={(option) => machineLabelMap.get(option) || option}
-											renderInput={(params) => <TextField {...params} label='Machines' />}
-											sx={baseAutocompleteSx}
-										/>
+										{show('machines') && (
+											<Autocomplete
+												multiple
+												size='small'
+												options={machineOptions}
+												value={tempSelectedMachines}
+												onChange={(_event, value) => setTempSelectedMachines(value)}
+												disableCloseOnSelect
+												slotProps={autocompleteSlotProps}
+												getOptionLabel={(option) => machineLabelMap.get(option) || option}
+												renderInput={(params) => <TextField {...params} label='Machines' />}
+												sx={baseAutocompleteSx}
+											/>
+										)}
 
 										{/* Set + Machine Config sit side-by-side to keep the modal compact. */}
-										<Box sx={{ display: 'flex', gap: 1.5 }}>
-											<Autocomplete
-												multiple
-												size='small'
-												options={filterOptions.sets}
-												value={getFilterArray(tempFilter.set)}
-												onChange={(_event, value) => handleFilterChange('set', value)}
-												disableCloseOnSelect
-												slotProps={autocompleteSlotProps}
-												renderInput={(params) => <TextField {...params} label='Set' />}
-												sx={{ ...baseAutocompleteSx, flex: 1 }}
-											/>
+										{(show('set') || show('machineConfig')) && (
+											<Box sx={{ display: 'flex', gap: 1.5 }}>
+												{show('set') && (
+													<Autocomplete
+														multiple
+														size='small'
+														options={filterOptions.sets}
+														value={getFilterArray(tempFilter.set)}
+														onChange={(_event, value) => handleFilterChange('set', value)}
+														disableCloseOnSelect
+														slotProps={autocompleteSlotProps}
+														renderInput={(params) => <TextField {...params} label='Set' />}
+														sx={{ ...baseAutocompleteSx, flex: 1 }}
+													/>
+												)}
 
-											<Autocomplete
-												multiple
-												size='small'
-												options={filterOptions.machineConfigs}
-												value={getFilterArray(tempFilter.machineConfig)}
-												onChange={(_event, value) => handleFilterChange('machineConfig', value)}
-												disableCloseOnSelect
-												slotProps={autocompleteSlotProps}
-												renderInput={(params) => <TextField {...params} label='Machine Config' />}
-												sx={{ ...baseAutocompleteSx, flex: 1 }}
-											/>
-										</Box>
+												{show('machineConfig') && (
+													<Autocomplete
+														multiple
+														size='small'
+														options={filterOptions.machineConfigs}
+														value={getFilterArray(tempFilter.machineConfig)}
+														onChange={(_event, value) => handleFilterChange('machineConfig', value)}
+														disableCloseOnSelect
+														slotProps={autocompleteSlotProps}
+														renderInput={(params) => <TextField {...params} label='Machine Config' />}
+														sx={{ ...baseAutocompleteSx, flex: 1 }}
+													/>
+												)}
+											</Box>
+										)}
 
 										{/* SKU Filters Section */}
-										<Typography
-											variant='caption'
-											sx={{
-												color: 'text.secondary',
-												fontWeight: 600,
-												textTransform: 'uppercase',
-												letterSpacing: 0.5,
-												fontSize: '0.7rem',
-												mt: 0.5,
-											}}
-										>
-											SKU Filters
-										</Typography>
+										{(show('style') || show('color') || show('size')) && (
+											<Typography
+												variant='caption'
+												sx={{
+													color: 'text.secondary',
+													fontWeight: 600,
+													textTransform: 'uppercase',
+													letterSpacing: 0.5,
+													fontSize: '0.7rem',
+													mt: 0.5,
+												}}
+											>
+												SKU Filters
+											</Typography>
+										)}
 
-										<Autocomplete
-											multiple
-											size='small'
-											options={filterOptions.styles}
-											value={getFilterArray(tempFilter.style)}
-											onChange={(_event, value) => handleFilterChange('style', value)}
-											disableCloseOnSelect
-											slotProps={autocompleteSlotProps}
-											renderInput={(params) => <TextField {...params} label='Style' />}
-											sx={baseAutocompleteSx}
-										/>
-
-										<Box sx={{ display: 'flex', gap: 1 }}>
+										{show('style') && (
 											<Autocomplete
 												multiple
 												size='small'
-												options={filterOptions.colors}
-												value={getFilterArray(tempFilter.color)}
-												onChange={(_event, value) => handleFilterChange('color', value)}
+												options={filterOptions.styles}
+												value={getFilterArray(tempFilter.style)}
+												onChange={(_event, value) => handleFilterChange('style', value)}
 												disableCloseOnSelect
 												slotProps={autocompleteSlotProps}
-												renderInput={(params) => <TextField {...params} label='Color' />}
-												sx={{ ...baseAutocompleteSx, flex: 1 }}
+												renderInput={(params) => <TextField {...params} label='Style' />}
+												sx={baseAutocompleteSx}
 											/>
+										)}
 
+										{(show('color') || show('size')) && (
+											<Box sx={{ display: 'flex', gap: 1 }}>
+												{show('color') && (
+													<Autocomplete
+														multiple
+														size='small'
+														options={filterOptions.colors}
+														value={getFilterArray(tempFilter.color)}
+														onChange={(_event, value) => handleFilterChange('color', value)}
+														disableCloseOnSelect
+														slotProps={autocompleteSlotProps}
+														renderInput={(params) => <TextField {...params} label='Color' />}
+														sx={{ ...baseAutocompleteSx, flex: 1 }}
+													/>
+												)}
+
+												{show('size') && (
+													<Autocomplete
+														multiple
+														size='small'
+														options={filterOptions.sizes}
+														value={getFilterArray(tempFilter.size)}
+														onChange={(_event, value) => handleFilterChange('size', value)}
+														disableCloseOnSelect
+														slotProps={autocompleteSlotProps}
+														renderInput={(params) => <TextField {...params} label='Size' />}
+														sx={{ ...baseAutocompleteSx, flex: 1 }}
+													/>
+												)}
+											</Box>
+										)}
+
+										{show('priority') && (
 											<Autocomplete
 												multiple
 												size='small'
-												options={filterOptions.sizes}
-												value={getFilterArray(tempFilter.size)}
-												onChange={(_event, value) => handleFilterChange('size', value)}
+												options={filterOptions.priorities}
+												value={getFilterArray(tempFilter.priority)}
+												onChange={(_event, value) => handleFilterChange('priority', value)}
 												disableCloseOnSelect
 												slotProps={autocompleteSlotProps}
-												renderInput={(params) => <TextField {...params} label='Size' />}
-												sx={{ ...baseAutocompleteSx, flex: 1 }}
+												getOptionLabel={(option) =>
+													option === '1' ? 'Priority' : option === '5' ? 'Non-Priority' : option
+												}
+												renderInput={(params) => <TextField {...params} label='Priority' />}
+												sx={baseAutocompleteSx}
 											/>
-										</Box>
-
-										<Autocomplete
-											multiple
-											size='small'
-											options={filterOptions.priorities}
-											value={getFilterArray(tempFilter.priority)}
-											onChange={(_event, value) => handleFilterChange('priority', value)}
-											disableCloseOnSelect
-											slotProps={autocompleteSlotProps}
-											getOptionLabel={(option) =>
-												option === '1' ? 'Priority' : option === '5' ? 'Non-Priority' : option
-											}
-											renderInput={(params) => <TextField {...params} label='Priority' />}
-											sx={baseAutocompleteSx}
-										/>
+										)}
 
 										{showRemainingCapacityFilter && (
 											<Box>
@@ -512,19 +571,6 @@ const FilterModal: React.FC<FilterModalProps> = ({
 									</Box>
 								</div>
 
-								{/* Footer */}
-								<div className='p-4 border-t border-gray-200 flex justify-end gap-3'>
-									<Button onClick={handleCancel} variant='outlined' sx={{ minWidth: 100 }}>
-										Cancel
-									</Button>
-									<Button
-										onClick={handleApply}
-										variant='contained'
-										sx={{ minWidth: 100, bgcolor: 'violet.600' }}
-									>
-										Apply
-									</Button>
-								</div>
 							</div>
 						</ClickAwayListener>
 					</Paper>

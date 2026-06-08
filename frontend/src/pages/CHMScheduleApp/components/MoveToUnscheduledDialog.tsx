@@ -14,7 +14,7 @@ const MoveToUnscheduledDialog: React.FC<MoveToUnscheduledDialogProps> = ({ open,
 
 	return (
 		<div
-			className='fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[200]'
+			className='fixed inset-0 bg-black/40 flex items-center justify-center z-[200]'
 			onClick={onCancel}
 		>
 			<div
