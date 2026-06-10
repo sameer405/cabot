@@ -33,6 +33,17 @@ class FinalizeScheduleRequest(BaseModel):
             "finalize. Optional for backward compatibility."
         ),
     )
+    mo_status_path: Optional[str] = Field(
+        default=None,
+        description="mo_status_1.csv path. Required when reprint_mos is non-empty (BUG-009).",
+    )
+    reprint_mos: List[Union[int, str]] = Field(
+        default_factory=list,
+        description=(
+            "MO numbers moved across machines this finalize. The recipe flips is_printed=0 "
+            "for these in mo_status_1.csv so the invalidated ticket stays unprinted."
+        ),
+    )
 
 
 class AutoScheduleRequest(BaseModel):

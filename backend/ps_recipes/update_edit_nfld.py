@@ -8,6 +8,7 @@ from utils.notebookhelpers.helpers import Helpers
 
 import config
 from ps_recipes.multi_user_merge import (
+    apply_reprint_to_mo_status,
     build_conflict_response,
     derive_shared_queue,
     filter_edited_to_my_machines,
@@ -222,6 +223,9 @@ class UpdateScheduleModel:
         machine_id_list = model_input.get("machine_id_list") or []
         unscheduled_mos_path = model_input.get("unscheduled_mos_path")
         schedule_person = model_input.get("schedule_person")
+        # BUG-009: MOs moved across machines this finalize → flip is_printed=0 in mo_status.
+        mo_status_path = model_input.get("mo_status_path")
+        reprint_mos = model_input.get("reprint_mos") or []
 
         local_edited_schedule_path = get_artifact_file(token, edited_schedule_path, context)
         local_downtime_path = get_artifact_file(token, downtime_path, context)
@@ -240,6 +244,9 @@ class UpdateScheduleModel:
             )
             _upload_dataframe(df_schedule_edited, intermediate_path, token, context)
             _upload_dataframe(df_schedule_with_downtime, final_path, token, context)
+            reprinted = apply_reprint_to_mo_status(token, mo_status_path, reprint_mos, context)
+            if reprinted:
+                print(f"[update_edit_nfld] reprint: is_printed=0 for {reprinted} MO(s)")
             return {
                 "status": "success",
                 "file_path": final_path,
@@ -292,6 +299,10 @@ class UpdateScheduleModel:
                 machine_id_list,
             )
             _upload_dataframe(df_unscheduled_new, unscheduled_mos_path, token, context)
+
+        reprinted = apply_reprint_to_mo_status(token, mo_status_path, reprint_mos, context)
+        if reprinted:
+            print(f"[update_edit_nfld] reprint: is_printed=0 for {reprinted} MO(s)")
 
         return {
             "status": "success",

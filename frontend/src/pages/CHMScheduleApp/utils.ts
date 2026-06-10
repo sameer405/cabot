@@ -112,6 +112,52 @@ export const parsePrintedFlag = (value: unknown): boolean => {
 	return false;
 };
 
+/**
+ * Normalizes an MO identifier so the schedule's `originalMo` and the status table's
+ * `mo` join regardless of float-vs-int string formatting. pandas may serialize an MO
+ * number as "3436507.0"; the schedule carries "3436507". Trim, then drop a trailing
+ * run of decimal zeros. (Canonical home; useMOStatus re-exports for back-compat.)
+ */
+export const normalizeMoKey = (value: unknown): string =>
+	String(value ?? '')
+		.trim()
+		.replace(/\.0+$/, '');
+
+/**
+ * Clear the printed flag across every Gantt segment of the given MOs (BUG-009).
+ *
+ * One manufacturing order can render as several segments (changeover / run / downtime
+ * rows) that share a single `originalMo` and a single physical shop-floor ticket. When
+ * that MO is moved to a different machine the ticket is invalid, so all of its segments
+ * must flip to un-printed together — keying off the segment `id` would miss the others.
+ *
+ * `moKeys` holds normalized MO numbers (see normalizeMoKey). Returns a new array; rows
+ * that don't match or are already un-printed are returned unchanged (referentially equal).
+ */
+export const clearPrintedForMos = (mos: ScheduledMO[], moKeys: Set<string>): ScheduledMO[] => {
+	if (moKeys.size === 0) return mos;
+	return mos.map((mo) =>
+		moKeys.has(normalizeMoKey(mo.originalMo)) && mo.printed ? { ...mo, printed: false } : mo,
+	);
+};
+
+// MO month label must reflect the release month (`batch` column, YYYYMMDD), not the
+// scheduled month — a June MO scheduled into July still labels as "June" (CI-2447).
+// `batch` is 0 for downtime/changeover and some running MOs, and may arrive as a
+// number or a float-formatted string ("20260423.0"); fall back to the scheduled date
+// only when no valid batch exists.
+export const getMoMonthName = (csvRow: Record<string, any> | undefined, fallbackDate: Date | undefined): string => {
+	const raw = String(csvRow?.batch ?? csvRow?.set_batch ?? '').trim();
+	const match = raw.match(/^(\d{4})(\d{2})\d{2}(?:\.0+)?$/);
+	if (match) {
+		const monthIndex = Number(match[2]) - 1;
+		if (monthIndex >= 0 && monthIndex <= 11) {
+			return new Date(2000, monthIndex, 1).toLocaleDateString('en-US', { month: 'long' });
+		}
+	}
+	return fallbackDate ? fallbackDate.toLocaleDateString('en-US', { month: 'long' }) : '';
+};
+
 // Original nice colors - use these first for better visual appearance
 // Filter out reserved colors
 const originalColors = ['#B23A26', '#D9A441', '#3e5e4d', '#4a3b2a', '#5e8c61', '#e87a3d', '#a7c7d9', '#8b4513'].filter(

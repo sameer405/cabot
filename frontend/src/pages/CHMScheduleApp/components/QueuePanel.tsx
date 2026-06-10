@@ -21,7 +21,7 @@ import MuiAccordionDetails from '@mui/material/AccordionDetails';
 import { ChevronRight, ChevronLeft, Filter, Search } from 'lucide-react';
 import { List, RowComponentProps, useListRef } from 'react-window';
 import { QueueMO, QueueFilter, Machine } from '../types';
-import { getPriorityColor, getPriorityLabel, getSKUColor, getBorderColor } from '../utils';
+import { getPriorityColor, getPriorityLabel, getSKUColor, getBorderColor, getMoMonthName } from '../utils';
 import FilterModal from './FilterModal';
 import AppendToMachineButton from './AppendToMachineButton';
 import MOTooltip from './MOTooltip';
@@ -201,9 +201,9 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 		return match ? match[0] : moId;
 	}, []);
 
-	// Helper function to format date as month-only for MO Month display
-	const formatMoMonth = React.useCallback((date: Date): string => {
-		return `Month: ${date.toLocaleDateString('en-US', { month: 'long' })}`;
+	// Release-month label from the batch column, not the (often synthetic) dueDate (CI-2447)
+	const formatMoMonth = React.useCallback((mo: QueueMO): string => {
+		return `Month: ${getMoMonthName(mo.originalCsvRow, mo.dueDate)}`;
 	}, []);
 
 	// Keep a small buffer so the final line in each card is never clipped.
@@ -282,8 +282,7 @@ const QueuePanel: React.FC<QueuePanelProps> = ({
 			const rawMoNumber = mo.originalMo || extractMoNumber(mo.id);
 			const moNumber = rawMoNumber.toUpperCase().startsWith('MO') ? rawMoNumber : `MO${rawMoNumber}`;
 
-			// Format MO Month from dueDate
-			const moMonth = formatMoMonth(mo.dueDate);
+			const moMonth = formatMoMonth(mo);
 
 			// Get Legacy ID
 			const legacyId = mo.legacyId || mo.originalLegacyId || mo.originalCsvRow?.legacy_id || '';

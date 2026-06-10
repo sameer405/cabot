@@ -75,6 +75,13 @@ interface GanttChartProps {
 	designVariant?: 'classic' | 'new';
 	/** Layer 3: set of MO ids that have an in-flight claim acquire; renders amber-pending outline. */
 	pendingClaimMOIds?: Set<string>;
+	/**
+	 * BUG-005: @hello-pangea/dnd computes the drop index from flow geometry, which is wrong for
+	 * our absolutely-positioned timeline blocks. GanttChart populates this ref with a resolver
+	 * that converts the live pointer position into the dropped TIME (ms); onDragEnd uses it to
+	 * compute the real insert index instead of trusting the library's destination.index.
+	 */
+	dropTimeResolverRef?: React.MutableRefObject<((machineId: string, excludeMoId?: string) => number | null) | null>;
 }
 
 const GanttChart: React.FC<GanttChartProps> = ({
@@ -119,6 +126,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 	onClearSelection,
 	designVariant = 'classic',
 	pendingClaimMOIds,
+	dropTimeResolverRef,
 }) => {
 	const isNew = designVariant === 'new';
 	// New variant uses a slightly taller card so the 5 info lines can breathe;
@@ -129,6 +137,16 @@ const GanttChart: React.FC<GanttChartProps> = ({
 	const BLOCK_TOP = isNew ? 7 : 6;
 	const ganttRef = useRef<HTMLDivElement>(null);
 	const timelineContainerRef = useRef<HTMLDivElement>(null);
+	// BUG-005: track the live pointer X so we can recover the real drop position on drop.
+	// Capture-phase window listener so it fires even while @hello-pangea/dnd is dragging.
+	const pointerXRef = useRef<number | null>(null);
+	useEffect(() => {
+		const onMove = (e: MouseEvent) => {
+			pointerXRef.current = e.clientX;
+		};
+		window.addEventListener('mousemove', onMove, true);
+		return () => window.removeEventListener('mousemove', onMove, true);
+	}, []);
 	const [currentTime, setCurrentTime] = useState<Date>(new Date());
 	const hasUserScrolledRef = useRef<boolean>(false);
 	const shouldAutoScrollRef = useRef<boolean>(true);
@@ -239,6 +257,43 @@ const GanttChart: React.FC<GanttChartProps> = ({
 		const zoomMultiplier = 1.0 + (zoomLevel / 100) * 4;
 		return baseColumnWidth * zoomMultiplier;
 	}, [baseColumnWidth, zoomLevel]);
+
+	// BUG-005: invert the last pointer X into the dropped timestamp. A block's left within the
+	// scrolling content is 128 (machine-label column) + (timeFromStart * effectiveColumnWidth),
+	// so: timeFromStart = (clientX - ganttLeft + scrollLeft - 128) / effectiveColumnWidth.
+	// onDragEnd turns this into an insert index by counting MOs that start before it — robust to
+	// @hello-pangea/dnd's broken geometry index for absolutely-positioned blocks.
+	const resolveDropTime = useCallback((machineId: string, excludeMoId?: string): number | null => {
+		const x = pointerXRef.current;
+		if (x == null) return null;
+		// Insert the dragged MO just before the first block on the target machine whose left edge
+		// sits to the RIGHT of the drop point. Returning (that block's start - 1ms) lets onDragEnd
+		// translate it into a full-array index by counting MOs that start earlier — robust to
+		// @hello-pangea/dnd's bad geometry index, to off-screen/clamped blocks (left:0 MOs that
+		// start before the view), and to windowing (we key off real start times, not indices).
+		const els = Array.from(
+			document.querySelectorAll(`[data-testid="mo-block"][data-machine="${machineId}"][data-start]`),
+		) as HTMLElement[];
+		let nextStart: number | null = null;
+		for (const el of els) {
+			if (excludeMoId && el.getAttribute('data-mo-id') === excludeMoId) continue;
+			const t = Date.parse(el.getAttribute('data-start') || '');
+			if (!Number.isFinite(t)) continue;
+			if (el.getBoundingClientRect().left > x) {
+				if (nextStart === null || t < nextStart) nextStart = t;
+			}
+		}
+		// No block to the right → dropped at/after the end → append (very large time).
+		return nextStart === null ? Number.MAX_SAFE_INTEGER : nextStart - 1;
+	}, []);
+
+	useEffect(() => {
+		if (!dropTimeResolverRef) return;
+		dropTimeResolverRef.current = resolveDropTime;
+		return () => {
+			if (dropTimeResolverRef) dropTimeResolverRef.current = null;
+		};
+	}, [dropTimeResolverRef, resolveDropTime]);
 
 	// Calculate current time position in the timeline
 	const getCurrentTimePosition = () => {

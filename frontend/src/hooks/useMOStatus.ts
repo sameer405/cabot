@@ -5,22 +5,16 @@ import axios from 'axios';
 
 import api from '../client';
 import { applyLocationToScheduleDataPath, getScheduleLocationFromPathname } from '../utils/scheduleDataPaths';
-import { parsePrintedFlag } from '../pages/CHMScheduleApp/utils';
+import { parsePrintedFlag, normalizeMoKey } from '../pages/CHMScheduleApp/utils';
 
 // Type for parsed CSV row
 type CSVRow = Record<string, string>;
 
 export const QUERY_KEY_MO_STATUS = 'moStatus';
 
-/**
- * Normalizes an MO identifier so the schedule's `originalMo` and the status
- * table's `mo` join regardless of float-vs-int string formatting. pandas may
- * serialize an MO number as "3436507.0"; the schedule carries "3436507".
- */
-export const normalizeMoKey = (value: unknown): string =>
-	String(value ?? '')
-		.trim()
-		.replace(/\.0+$/, '');
+// normalizeMoKey now lives in CHMScheduleApp/utils (its canonical home, shared with the
+// printed-flag helpers). Re-exported here so existing `from './useMOStatus'` imports keep working.
+export { normalizeMoKey };
 
 /**
  * Loads the MO-status sync table (`mo_status_1.csv`) for the current site and

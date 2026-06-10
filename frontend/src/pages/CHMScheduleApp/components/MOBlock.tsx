@@ -3,7 +3,7 @@ import { Box, Checkbox } from '@mui/material';
 import { DraggableProvided, DraggableStateSnapshot } from '@hello-pangea/dnd';
 import { Lock, Printer } from 'lucide-react';
 import { ScheduledMO } from '../types';
-import { getBorderColor, isDowntimeOrChangeover as checkIsDowntimeOrChangeover } from '../utils';
+import { getBorderColor, getMoMonthName, isDowntimeOrChangeover as checkIsDowntimeOrChangeover } from '../utils';
 import MOTooltip from './MOTooltip';
 
 interface MOBlockProps {
@@ -197,11 +197,6 @@ const MOBlock: React.FC<MOBlockProps> = ({
 		return match ? match[0] : moId;
 	}, []);
 
-	// Helper function to format date as month-only
-	const formatMoMonth = useCallback((date: Date): string => {
-		return `Month: ${date.toLocaleDateString('en-US', { month: 'long' })}`;
-	}, []);
-
 	// Memoize MO number with "MO" prefix
 	const moNumber = useMemo(() => {
 		const rawMoNumber = mo.originalMo || extractMoNumber(mo.id);
@@ -212,10 +207,14 @@ const MOBlock: React.FC<MOBlockProps> = ({
 		return `MO${rawMoNumber}`;
 	}, [mo.originalMo, mo.id, extractMoNumber]);
 
-	// Memoize formatted MO month
+	// Release-month label from the batch column, not the scheduled date (CI-2447)
+	const moMonthName = useMemo(() => {
+		return getMoMonthName(mo.originalCsvRow, mo.startTime);
+	}, [mo.originalCsvRow, mo.startTime]);
+
 	const moMonth = useMemo(() => {
-		return formatMoMonth(mo.startTime);
-	}, [mo.startTime, formatMoMonth]);
+		return `Month: ${moMonthName}`;
+	}, [moMonthName]);
 
 	// Memoize legacy ID
 	const legacyId = useMemo(() => {
@@ -251,6 +250,18 @@ const MOBlock: React.FC<MOBlockProps> = ({
 				{...(disabled || selectedMOs.size > 0 ? {} : provided.draggableProps)}
 				{...(disabled || selectedMOs.size > 0 ? {} : provided.dragHandleProps)}
 				onClick={handleClick}
+				// Stable hooks for automated (E2E) tests — carry the MO identity, printed state,
+				// release-month label, and machine so assertions don't depend on rendered pixels.
+				data-testid='mo-block'
+				data-mo={mo.originalMo ?? ''}
+				data-mo-id={mo.id}
+				data-printed={String(Boolean(mo.printed))}
+				data-mo-month={moMonthName}
+				data-machine={mo.machineId}
+				data-event={mo.event_type ?? ''}
+				data-past={String(isPast)}
+				data-locked={String(Boolean(mo.locked))}
+				data-start={mo.startTime instanceof Date ? mo.startTime.toISOString() : String(mo.startTime)}
 				sx={{
 					position: 'absolute',
 					top: blockTop + (blockHeight - downtimeHeight) / 2,
@@ -303,6 +314,18 @@ const MOBlock: React.FC<MOBlockProps> = ({
 				{...(disabled || selectedMOs.size > 0 ? {} : provided.draggableProps)}
 				{...(disabled || selectedMOs.size > 0 ? {} : provided.dragHandleProps)}
 				onClick={handleClick}
+				// Stable hooks for automated (E2E) tests — carry the MO identity, printed state,
+				// release-month label, and machine so assertions don't depend on rendered pixels.
+				data-testid='mo-block'
+				data-mo={mo.originalMo ?? ''}
+				data-mo-id={mo.id}
+				data-printed={String(Boolean(mo.printed))}
+				data-mo-month={moMonthName}
+				data-machine={mo.machineId}
+				data-event={mo.event_type ?? ''}
+				data-past={String(isPast)}
+				data-locked={String(Boolean(mo.locked))}
+				data-start={mo.startTime instanceof Date ? mo.startTime.toISOString() : String(mo.startTime)}
 				sx={{
 					position: 'absolute',
 					top: blockTop,
@@ -476,9 +499,9 @@ const MOBlock: React.FC<MOBlockProps> = ({
 								color: '#94A3B8',
 								marginTop: '8px',
 							}}
-							title={mo.startTime.toLocaleDateString('en-US', { month: 'long' })}
+							title={moMonthName}
 						>
-							{mo.startTime.toLocaleDateString('en-US', { month: 'long' })}
+							{moMonthName}
 						</div>
 					</div>
 				)}
@@ -519,6 +542,17 @@ const MOBlock: React.FC<MOBlockProps> = ({
 			{...(disabled || selectedMOs.size > 0 ? {} : provided.draggableProps)}
 			{...(disabled || selectedMOs.size > 0 ? {} : provided.dragHandleProps)}
 			onClick={handleClick}
+			// Stable hooks for automated (E2E) tests — see the matching block in the new design.
+			data-testid='mo-block'
+			data-mo={mo.originalMo ?? ''}
+			data-mo-id={mo.id}
+			data-printed={String(Boolean(mo.printed))}
+			data-mo-month={moMonthName}
+			data-machine={mo.machineId}
+			data-event={mo.event_type ?? ''}
+			data-past={String(isPast)}
+			data-locked={String(Boolean(mo.locked))}
+			data-start={mo.startTime instanceof Date ? mo.startTime.toISOString() : String(mo.startTime)}
 			sx={{
 				position: 'absolute',
 				top: 6,

@@ -23,6 +23,9 @@ interface FinalizeSchedulePayload {
 	scheduledMOs: ScheduledMO[];
 	machines: Machine[];
 	queueMOs: QueueMO[]; // accepted for API parity; backend derives the queue from machine deltas
+	// MO numbers whose printed ticket was invalidated by a cross-machine move this session.
+	// The backend sets is_printed=0 for these in mo_status_1.csv so the flip persists (BUG-009).
+	reprintMos?: string[];
 }
 
 export interface DuplicateMoDescriptor {
@@ -90,6 +93,13 @@ const useFinalizeSchedule = () => {
 				dataAppDetails?.unscheduledMosPath ?? 'current_schedule/df_unscheduled_mo.csv',
 				scheduleLocation,
 			)!;
+			// mo_status_1.csv carries is_printed (joined read-only by useMOStatus). When the
+			// caller moved printed MOs cross-machine, the backend flips is_printed=0 here so the
+			// invalidation outlives the session (BUG-009).
+			const moStatusPath = applyLocationToScheduleDataPath(
+				'current_schedule/mo_status_1.csv',
+				scheduleLocation,
+			)!;
 
 			// Compute the caller's machine_id_list from their permission scope intersected with
 			// the machines actually present on this site. The backend will only touch these.
@@ -135,6 +145,10 @@ const useFinalizeSchedule = () => {
 						final_path: finalPath,
 						machine_id_list: machineIdList,
 						unscheduled_mos_path: unscheduledMosPath,
+						// is_printed → 0 for MOs moved across machines (BUG-009). Backend no-ops
+						// when reprint_mos is empty, so the path is harmless on normal finalizes.
+						mo_status_path: moStatusPath,
+						reprint_mos: payload.reprintMos ?? [],
 						schedule_person: PLANNER_IDENTITY_LABEL[identity],
 						// Layer 3: backend releases all of this planner's claims after a
 						// successful finalize. Identity comes from the same usePlannerIdentity

@@ -14,11 +14,15 @@ The recipes themselves still own changeover + downtime expansion, which differs
 between NFLD and WTBY.
 """
 
-from typing import Dict, List, Optional, Set
+import os
+import re
+import uuid
+from typing import Dict, List, Optional, Sequence, Set
 
 import pandas as pd
 
-from services.artifact_client import get_artifact_file
+import config
+from services.artifact_client import get_artifact_file, upload_artifact_file
 from services.time_utils import vermont_now_str
 
 
@@ -44,6 +48,63 @@ def safe_download_csv(token: str, path: str, context) -> Optional[pd.DataFrame]:
     except Exception as exc:  # noqa: BLE001 — log and treat as empty
         print(f"[multi_user_merge] could not download {path}: {exc}")
         return None
+
+
+def _normalize_mo(value) -> str:
+    """Normalize an MO id so '3436507.0' (pandas float) and '3436507' compare equal.
+
+    Mirrors the frontend's normalizeMoKey (useMOStatus.ts): trim, then drop a trailing
+    run of decimal zeros ('.0', '.00', …). A non-zero decimal is left intact — MO
+    numbers are integers, so only pandas float formatting introduces the '.0' tail.
+    """
+    return re.sub(r"\.0+$", "", str(value).strip())
+
+
+def apply_reprint_to_mo_status(
+    token: str,
+    mo_status_path: Optional[str],
+    reprint_mos: Sequence,
+    context,
+) -> int:
+    """Flip is_printed → 0 in mo_status_1.csv for MOs moved across machines (BUG-009).
+
+    A cross-machine move invalidates the printed shop-floor ticket, so the schedule
+    must show the MO as un-printed until it is reprinted. is_printed is NOT a column
+    on the schedule CSV — it lives in this status table, joined by MO id — so the flip
+    is persisted here rather than in the schedule write.
+
+    Best-effort and side-channel: returns the number of rows flipped and never raises,
+    so a status-table hiccup can't fail an otherwise-good finalize. Caller logs the count.
+    """
+    if not reprint_mos or not mo_status_path:
+        return 0
+
+    df = safe_download_csv(token, mo_status_path, context)
+    if df is None or df.empty or "mo" not in df.columns:
+        print(f"[multi_user_merge] reprint flip skipped — no usable mo_status at {mo_status_path}")
+        return 0
+    if "is_printed" not in df.columns:
+        print("[multi_user_merge] reprint flip skipped — mo_status has no is_printed column")
+        return 0
+
+    targets = {_normalize_mo(m) for m in reprint_mos if str(m).strip()}
+    if not targets:
+        return 0
+
+    mask = df["mo"].map(_normalize_mo).isin(targets)
+    flipped = int(mask.sum())
+    if flipped == 0:
+        return 0
+
+    df.loc[mask, "is_printed"] = 0
+
+    unique_name = f"{uuid.uuid4().hex}.csv"
+    local_path = os.path.join(config.TEMP_DIR, unique_name)
+    df.to_csv(local_path, index=False)
+    if not upload_artifact_file(token, mo_status_path, local_path, context):
+        print(f"[multi_user_merge] reprint flip upload failed for {mo_status_path}")
+        return 0
+    return flipped
 
 
 def _valid_mo_strings(df: Optional[pd.DataFrame]) -> Set[str]:

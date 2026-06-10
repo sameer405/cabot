@@ -44,6 +44,7 @@ import {
 	calculateChangeoverStats,
 	getMachineSeries,
 	isDowntimeOrChangeover,
+	clearPrintedForMos,
 } from './utils';
 import Header from './components/Header';
 import Toolbar from './components/Toolbar';
@@ -293,6 +294,15 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const [moToMove, setMoToMove] = useState<ScheduledMO | null>(null);
 	const [highlightedQueueMOIds, setHighlightedQueueMOIds] = useState<Set<string>>(new Set());
 	const [overriddenPrintedMOs, setOverriddenPrintedMOs] = useState<Set<string>>(new Set());
+	// MO numbers (normalized originalMo) whose printed ticket was invalidated by a cross-machine
+	// move this session (BUG-009). Moving an MO to a different machine makes its physical ticket
+	// invalid, so is_printed must flip to false. Keyed by MO NUMBER, not segment id, because one
+	// MO can render as several Gantt segments (changeover/run/downtime rows) that share a single
+	// ticket — they must flip together. This set drives the badge off immediately, survives the
+	// 5-minute mo_status sync (which would otherwise re-assert is_printed=1), and is sent to the
+	// backend on finalize so the flip persists into mo_status_1.csv. Cleared only when the board
+	// reloads fresh from the backend, never on save/finalize.
+	const [reprintRequiredMOs, setReprintRequiredMOs] = useState<Set<string>>(new Set());
 	// Bulk-move (multi-select → Move to machine) printed-warning state. When any of the
 	// selected MOs are printed, this holds them + the target machine until the user confirms.
 	const [pendingBulkPrintedMove, setPendingBulkPrintedMove] = useState<{
@@ -304,6 +314,10 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 	const [originalMOs, setOriginalMOs] = useState<ScheduledMO[]>([]);
 	const [draggedItem, setDraggedItem] = useState<{ machineId: string; index: number } | null>(null);
 	const [dragDestination, setDragDestination] = useState<{ droppableId: string; index: number } | null>(null);
+	// BUG-005: GanttChart populates this with a resolver that returns the dropped timestamp from
+	// the live pointer position. onDragEnd derives the insert index from it instead of trusting
+	// @hello-pangea/dnd's geometry-based destination.index (wrong for absolutely-positioned blocks).
+	const dropTimeResolverRef = useRef<((machineId: string, excludeMoId?: string) => number | null) | null>(null);
 	const [draggedQueueMO, setDraggedQueueMO] = useState<QueueMO | null>(null);
 	const [queueDragPosition, setQueueDragPosition] = useState<{ machineId: string; dropDate: Date } | null>(null);
 
@@ -557,7 +571,16 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		setScheduledMOs((prev) =>
 			prev.map((mo) => {
 				const key = normalizeMoKey(mo.originalMo);
-				const printed = moStatusData?.has(key) ? moStatusData.get(key)! : mo.printed;
+				// A cross-machine move this session invalidates the printed ticket (BUG-009):
+				// force the badge off and ignore the synced is_printed until finalize persists
+				// the flip into mo_status_1.csv (after which the sync naturally reads false).
+				// Keyed by MO number, so every Gantt segment of a split MO (changeover/run/
+				// downtime rows share one originalMo + one physical ticket) flips together.
+				const printed = reprintRequiredMOs.has(key)
+					? false
+					: moStatusData?.has(key)
+						? moStatusData.get(key)!
+						: mo.printed;
 				let completedPairs = mo.completedPairs;
 				// Changeover/downtime blocks aren't real work orders — leave their pair
 				// count alone (no "0/0" on a changeover).
@@ -569,7 +592,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				return { ...mo, printed, completedPairs };
 			}),
 		);
-	}, [moStatusData, runningProgressData, predictionData]);
+	}, [moStatusData, runningProgressData, predictionData, reprintRequiredMOs]);
 
 	// Update queueMOs when unscheduled MOs data changes
 	useEffect(() => {
@@ -1446,11 +1469,17 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				dueDate: new Date(mo.dueDate),
 			}));
 
+			// MO numbers whose printed ticket was invalidated by a cross-machine move this
+			// session (BUG-009). The backend flips is_printed=0 for these in mo_status_1.csv so
+			// the badge stays off after the next sync / a reload — not just in this session.
+			const reprintMos = Array.from(reprintRequiredMOs);
+
 			// Call finalize mutation
 			await finalizeScheduleMutation.mutateAsync({
 				scheduledMOs: moToFinalize,
 				machines: machines,
 				queueMOs: queueMOsToFinalize,
+				reprintMos,
 			});
 
 			// Update originalMOs so Reset works correctly
@@ -1474,7 +1503,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 			showToast(`Failed to finalize schedule: ${errorMessage}`, 'error');
 		}
-	}, [scheduledMOs, machines, queueMOs, finalizeScheduleMutation, showToast]);
+	}, [scheduledMOs, machines, queueMOs, reprintRequiredMOs, finalizeScheduleMutation, showToast]);
 
 	// Picking a step no longer runs immediately — it opens the set picker so the
 	// planner can scope the run to one machine set (Task 2).
@@ -1622,6 +1651,10 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				setSelectedMO(null);
 				setSelectedQueueMOs(new Set());
 				setOverriddenPrintedMOs(new Set());
+				// Reset reloads the board from the backend, which is the only place printed
+				// state is re-derived from scratch — clear the session reprint marks here so
+				// they can't outlive the data they apply to (BUG-009).
+				setReprintRequiredMOs(new Set());
 
 				// Layer 3: drop all of this planner's outstanding claims since
 				// Reset wipes their draft state. Best-effort.
@@ -2387,9 +2420,16 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			const updatedMOs: ScheduledMO[] = [];
 			let currentTime = new Date(startTime);
 
-			// Add moved MOs to target machine
+			// Add moved MOs to target machine. mosToMoveFiltered excludes MOs already on the
+			// target, so every move here is cross-machine → the printed ticket is invalidated
+			// (BUG-009). Collect the MO NUMBERS of the printed ones; the badge is flipped across
+			// all of each MO's segments once the array is assembled (a split MO shares a ticket).
+			const invalidatedMoKeys = new Set<string>();
 			for (const mo of mosToMoveFiltered) {
 				const duration = mo.endTime.getTime() - mo.startTime.getTime();
+				if (Boolean(mo.printed)) {
+					invalidatedMoKeys.add(normalizeMoKey(mo.originalMo));
+				}
 				updatedMOs.push({
 					...mo,
 					machineId: targetMachineId,
@@ -2434,7 +2474,18 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			);
 			updatedMOs.push(...unaffectedMOs);
 
-			setScheduledMOs(updatedMOs);
+			// Flip printed off across every segment of each invalidated MO (BUG-009), then record
+			// the MO numbers so the flip survives the mo_status sync and persists on finalize.
+			const committedMOs = clearPrintedForMos(updatedMOs, invalidatedMoKeys);
+
+			setScheduledMOs(committedMOs);
+			if (invalidatedMoKeys.size > 0) {
+				setReprintRequiredMOs((prev) => {
+					const next = new Set(prev);
+					invalidatedMoKeys.forEach((k) => next.add(k));
+					return next;
+				});
+			}
 			setSelectedMOs(new Set()); // Clear selection
 			setSelectedMO(null);
 
@@ -2559,9 +2610,20 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 		if (originalMOs.length > 0) {
 			setScheduledMOs([...originalMOs]);
 		}
+		// The move is rolled back, so the ticket is still valid — undo the reprint mark added
+		// optimistically in onDragEnd (BUG-009). Keyed by MO number, matching reprintRequiredMOs.
+		if (pendingPrintedReschedule) {
+			const rolledBackKey = normalizeMoKey(pendingPrintedReschedule.mo.originalMo);
+			setReprintRequiredMOs((prev) => {
+				if (!prev.has(rolledBackKey)) return prev;
+				const next = new Set(prev);
+				next.delete(rolledBackKey);
+				return next;
+			});
+		}
 		setOriginalMOs([]);
 		setPendingPrintedReschedule(null);
-	}, [originalMOs]);
+	}, [originalMOs, pendingPrintedReschedule]);
 
 	const onDragEnd = useCallback(
 		(result: DropResult) => {
@@ -2636,31 +2698,50 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 				.filter((mo) => mo.machineId === destination.droppableId)
 				.sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
 
+			// BUG-005: @hello-pangea/dnd's destination.index is unreliable for our absolutely-
+			// positioned timeline blocks (it reads flow geometry), which made dropped MOs jump to
+			// the start of the machine. Recover the real insert position from WHERE the user
+			// dropped: the count of this machine's MOs that start before the drop time. This array
+			// includes the dragged MO on a same-machine move (matching dnd's index-among-items
+			// semantics the reorder code below expects). Falls back to dnd's index if unavailable.
+			const dropTime = dropTimeResolverRef.current
+				? dropTimeResolverRef.current(destination.droppableId, draggedMO.id)
+				: null;
+			const effectiveDestIndex =
+				dropTime != null
+					? destMachineMOs.filter((mo) => mo.startTime.getTime() < dropTime).length
+					: destination.index;
+
 			// Process destination machine:
-			// 1. Keep all MOs before destination.index unchanged
-			// 2. Insert dragged MO at destination.index
-			// 3. Shift all MOs from destination.index onwards to the right by draggedDuration
+			// 1. Keep all MOs before effectiveDestIndex unchanged
+			// 2. Insert dragged MO at effectiveDestIndex
+			// 3. Shift all MOs from effectiveDestIndex onwards to the right by draggedDuration
 			const updatedDestMOs: ScheduledMO[] = [];
 
 			// Add all MOs before the insertion point (unchanged)
-			for (let i = 0; i < destination.index && i < destMachineMOs.length; i++) {
+			for (let i = 0; i < effectiveDestIndex && i < destMachineMOs.length; i++) {
 				updatedDestMOs.push({ ...destMachineMOs[i] });
 			}
 
 			// Determine the start time for the inserted MO
 			let insertStartTime: Date;
-			if (destination.index === 0) {
+			if (effectiveDestIndex === 0) {
 				// Inserting at the beginning - use the earliest start time from destination machine or source MO's start time
 				insertStartTime =
 					destMachineMOs.length > 0 ? new Date(destMachineMOs[0].startTime) : new Date(draggedMO.startTime);
-			} else if (destination.index < destMachineMOs.length) {
+			} else if (effectiveDestIndex < destMachineMOs.length) {
 				// Inserting before an existing MO - use that MO's start time
-				insertStartTime = new Date(destMachineMOs[destination.index].startTime);
+				insertStartTime = new Date(destMachineMOs[effectiveDestIndex].startTime);
 			} else {
 				// Inserting at the end - use the last MO's end time
 				const lastMO = destMachineMOs[destMachineMOs.length - 1];
 				insertStartTime = new Date(lastMO.endTime.getTime() + 30 * 60 * 1000); // 30 min gap
 			}
+
+			// A move to a different machine invalidates the printed ticket (BUG-009); a move
+			// within the same machine leaves is_printed untouched. The actual printed flip is
+			// applied uniformly across all of the MO's segments after the new array is built.
+			const isCrossMachineMove = source.droppableId !== destination.droppableId;
 
 			// Create the inserted MO with updated machineId if different
 			const insertedMO: ScheduledMO = {
@@ -2671,8 +2752,8 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 			};
 			updatedDestMOs.push(insertedMO);
 
-			// Shift all MOs from destination.index onwards to the right by draggedDuration
-			for (let i = destination.index; i < destMachineMOs.length; i++) {
+			// Shift all MOs from effectiveDestIndex onwards to the right by draggedDuration
+			for (let i = effectiveDestIndex; i < destMachineMOs.length; i++) {
 				const mo = destMachineMOs[i];
 				updatedDestMOs.push({
 					...mo,
@@ -2714,8 +2795,9 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					}
 				}
 
-				// Step 2: Insert dragged MO at destination index (adjusted for removal)
-				const adjustedDestIndex = source.index < destination.index ? destination.index - 1 : destination.index;
+				// Step 2: Insert dragged MO at the resolved destination index (adjusted for removal)
+				const adjustedDestIndex =
+					source.index < effectiveDestIndex ? effectiveDestIndex - 1 : effectiveDestIndex;
 				const moListWithInserted: ScheduledMO[] = [...moListWithoutDragged];
 				moListWithInserted.splice(adjustedDestIndex, 0, draggedMO);
 
@@ -2761,8 +2843,28 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 					: [...updatedSourceMOs, ...updatedDestMOs]),
 			];
 
-			setScheduledMOs(newScheduledMOs);
+			// A printed MO moved to a different machine needs reprinting (BUG-009). The MO may be
+			// split into several Gantt segments that share one originalMo and one physical ticket,
+			// so flip the printed flag across ALL of its segments — not just the dragged one.
+			// Same-machine moves leave the ticket valid. Record the MO NUMBER so the badge stays
+			// off through the mo_status sync and the flip persists on finalize; if the user cancels
+			// the printed reschedule dialog below, handleCancelPrintedReschedule removes it again.
+			const draggedMoKey = normalizeMoKey(draggedMO.originalMo);
+			const invalidatesTicket = isCrossMachineMove && Boolean(draggedMO.printed);
+			const committedMOs = invalidatesTicket
+				? clearPrintedForMos(newScheduledMOs, new Set([draggedMoKey]))
+				: newScheduledMOs;
+
+			setScheduledMOs(committedMOs);
 			setDraggedMO(null);
+
+			if (invalidatesTicket) {
+				setReprintRequiredMOs((prev) => {
+					const next = new Set(prev);
+					next.add(draggedMoKey);
+					return next;
+				});
+			}
 
 			// Printed-MO warning: if the dragged MO was printed (and not already overridden),
 			// surface the dialog NOW that the user has chosen a destination. The move has been
@@ -3596,6 +3698,7 @@ const CHMScheduleApp: React.FC<{ location?: SchedulePageLocation }> = ({ locatio
 								onClearSelection={handleClearSelection}
 								designVariant={ganttDesign}
 								pendingClaimMOIds={claims.pendingClaims}
+								dropTimeResolverRef={dropTimeResolverRef}
 							/>
 						</DragDropContext>
 					</div>

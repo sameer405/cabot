@@ -32,3 +32,6 @@ docs/
 **/session-log/
 **/known-issues.md
 **/lesson_learned*.md
+
+# Local data backups (test scratch)
+/data.bak.*/
