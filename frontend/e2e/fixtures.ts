@@ -73,6 +73,9 @@ export async function movePrintedMOCrossMachine(
 	await openScheduler(page, site, identity);
 	await page.getByRole('button', { name: /Edit Mode/i }).click();
 	await page.locator('[data-testid="mo-block"]').first().waitFor({ state: 'attached' });
+	// Entering Edit Mode remounts blocks as @hello-pangea/dnd Draggables (view mode has none) —
+	// let the library register them before interacting.
+	await page.waitForTimeout(1200);
 
 	const candidate = await page.evaluate((ownedList) => {
 		const blocks = Array.from(document.querySelectorAll('[data-testid="mo-block"]')) as HTMLElement[];

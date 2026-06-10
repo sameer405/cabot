@@ -11,7 +11,7 @@ import {
 	Button,
 	IconButton,
 } from '@mui/material';
-import { Droppable, Draggable } from '@hello-pangea/dnd';
+import { Droppable, Draggable, DraggableProvided, DraggableStateSnapshot } from '@hello-pangea/dnd';
 import { ArrowDownUp, ChevronDown, Lock, Search } from 'lucide-react';
 import { Machine, ScheduledMO, QueueMO } from '../types';
 import MOBlock from './MOBlock';
@@ -84,6 +84,34 @@ interface GanttChartProps {
 	dropTimeResolverRef?: React.MutableRefObject<((machineId: string, excludeMoId?: string) => number | null) | null>;
 }
 
+// Perf (Phase 2): in view mode we render MO blocks WITHOUT @hello-pangea/dnd Draggables (the
+// ~1,600 of them are what the library measures and what makes view/edit sluggish). MOBlock only
+// reads provided.innerRef + snapshot.isDragging when NOT disabled; since view mode is always
+// "disabled" (!shuffleMode), these no-op stubs render the block identically to a disabled Draggable.
+const STUB_DRAGGABLE_PROVIDED = {
+	innerRef: () => {},
+	draggableProps: {},
+	dragHandleProps: null,
+} as unknown as DraggableProvided;
+const STUB_DRAGGABLE_SNAPSHOT = { isDragging: false, isDropAnimating: false } as unknown as DraggableStateSnapshot;
+
+// Perf (Phase 1): an isolated HH:MM:SS clock with its own 1s timer. Re-renders ONLY this tiny
+// leaf each second, so the now-line label/tooltip stay second-accurate while the parent Gantt
+// updates coarsely (every 30s). Keeps the ~1,600-block tree out of the per-second render path.
+const LiveClock: React.FC = React.memo(() => {
+	const [now, setNow] = useState<Date>(() => new Date());
+	useEffect(() => {
+		const id = setInterval(() => setNow(new Date()), 1000);
+		return () => clearInterval(id);
+	}, []);
+	return (
+		<>
+			{now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}
+		</>
+	);
+});
+LiveClock.displayName = 'LiveClock';
+
 const GanttChart: React.FC<GanttChartProps> = ({
 	viewMode,
 	timelineStart,
@@ -140,13 +168,44 @@ const GanttChart: React.FC<GanttChartProps> = ({
 	// BUG-005: track the live pointer X so we can recover the real drop position on drop.
 	// Capture-phase window listener so it fires even while @hello-pangea/dnd is dragging.
 	const pointerXRef = useRef<number | null>(null);
+	// P3: a vertical insertion line that follows the cursor during an in-Gantt drag, so it's clear
+	// where the MO will land (matches the BUG-005 drop-time logic on release). Positioned directly
+	// via refs on mousemove — no per-pixel React re-render.
+	const dropLineRef = useRef<HTMLDivElement>(null);
+	const draggingRef = useRef(false);
 	useEffect(() => {
 		const onMove = (e: MouseEvent) => {
 			pointerXRef.current = e.clientX;
+			const line = dropLineRef.current;
+			const gantt = ganttRef.current;
+			if (draggingRef.current && line && gantt) {
+				const r = gantt.getBoundingClientRect();
+				// Clamp to the timeline area (right of the 128px machine-label column).
+				line.style.left = `${Math.max(r.left + 128, Math.min(e.clientX, r.right))}px`;
+			}
 		};
 		window.addEventListener('mousemove', onMove, true);
 		return () => window.removeEventListener('mousemove', onMove, true);
 	}, []);
+
+	// Show/position the drop line while a Gantt drag is active (driven by the draggedItem prop).
+	useEffect(() => {
+		draggingRef.current = Boolean(draggedItem);
+		const line = dropLineRef.current;
+		const gantt = ganttRef.current;
+		if (!line) return;
+		if (draggedItem && gantt) {
+			const r = gantt.getBoundingClientRect();
+			line.style.top = `${r.top}px`;
+			line.style.height = `${r.height}px`;
+			if (pointerXRef.current != null) {
+				line.style.left = `${Math.max(r.left + 128, Math.min(pointerXRef.current, r.right))}px`;
+			}
+			line.style.display = 'block';
+		} else {
+			line.style.display = 'none';
+		}
+	}, [draggedItem]);
 	const [currentTime, setCurrentTime] = useState<Date>(new Date());
 	const hasUserScrolledRef = useRef<boolean>(false);
 	const shouldAutoScrollRef = useRef<boolean>(true);
@@ -181,8 +240,11 @@ const GanttChart: React.FC<GanttChartProps> = ({
 		// Update immediately
 		updateCurrentTime();
 
-		// Set up interval to update every second
-		const interval = setInterval(updateCurrentTime, 1000);
+		// Perf (Phase 1): this drives the now-line position + per-block isPast, so each tick
+		// re-renders the whole Gantt. A 30s cadence is plenty (an MO flipping to "past" up to
+		// 30s late is invisible) and cuts these full re-renders ~30x. The ticking HH:MM:SS clock
+		// is handled separately by the isolated <LiveClock> leaf so it stays second-accurate.
+		const interval = setInterval(updateCurrentTime, 30_000);
 
 		return () => clearInterval(interval);
 	}, []);
@@ -958,6 +1020,21 @@ const GanttChart: React.FC<GanttChartProps> = ({
 				ref={ganttRef}
 				style={{ minHeight: 0, position: 'relative', zIndex: 1 }}
 			>
+				{/* P3: cursor-following drop insertion line — shown only during an in-Gantt drag,
+				    positioned via refs (see the mousemove handler). Fixed to the viewport so it
+				    needs no scroll-origin math. */}
+				<div
+					ref={dropLineRef}
+					style={{
+						position: 'fixed',
+						width: '2px',
+						background: '#2563eb',
+						boxShadow: '0 0 6px rgba(37, 99, 235, 0.7)',
+						zIndex: 1000,
+						display: 'none',
+						pointerEvents: 'none',
+					}}
+				/>
 				{/* Current time line - spans entire scrollable area, above everything */}
 				{currentTimePosition !== null && (
 					<Tooltip
@@ -975,12 +1052,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 									})}
 								</div>
 								<div>
-									{currentTime.toLocaleTimeString('en-US', {
-										hour: '2-digit',
-										minute: '2-digit',
-										second: '2-digit',
-										hour12: false,
-									})}
+									<LiveClock />
 								</div>
 							</div>
 						}
@@ -1001,12 +1073,7 @@ const GanttChart: React.FC<GanttChartProps> = ({
 								className='absolute top-0 left-1/2 transform -translate-x-1/2 text-xs font-semibold text-red-600 whitespace-nowrap bg-white px-1 rounded shadow-sm'
 								style={{ zIndex: 201 }}
 							>
-								{currentTime.toLocaleTimeString('en-US', {
-									hour: '2-digit',
-									minute: '2-digit',
-									second: '2-digit',
-									hour12: false,
-								})}
+								<LiveClock />
 							</div>
 						</div>
 					</Tooltip>
@@ -1678,6 +1745,40 @@ const GanttChart: React.FC<GanttChartProps> = ({
 															return null;
 														}
 
+														// Perf (Phase 2): in view mode skip the Draggable wrapper entirely (see STUB_DRAGGABLE_*).
+														if (!shuffleMode) {
+															return (
+																<MOBlock
+																	key={mo.id}
+																	mo={adjustedMO}
+																	provided={STUB_DRAGGABLE_PROVIDED}
+																	snapshot={STUB_DRAGGABLE_SNAPSHOT}
+																	isCurrentlyDragging={false}
+																	isDragging={isDragging}
+																	isPrinted={isPrinted}
+																	isPast={isPast}
+																	selectedMO={selectedMO}
+																	selectedMOs={selectedMOs}
+																	clampedLeft={clampedLeft}
+																	clampedWidth={clampedWidth}
+																	effectiveColumnWidth={effectiveColumnWidth}
+																	numDays={numDays}
+																	pulseAnimation={pulseAnimation}
+																	shuffleMode={shuffleMode}
+																	isQueueDragging={false}
+																	orderedVisibleIds={orderedVisibleMoIds}
+																	filterHidden={false}
+																	designVariant={designVariant}
+																	blockHeight={BLOCK_HEIGHT}
+																	downtimeHeight={DOWNTIME_HEIGHT}
+																	blockTop={BLOCK_TOP}
+																	pendingClaim={pendingClaimMOIds?.has(mo.id) ?? false}
+																	onMOClick={onMOClick}
+																	onMOCheckboxToggle={onMOCheckboxToggle}
+																	formatDate={formatDate}
+																/>
+															);
+														}
 														return (
 															<Draggable
 																key={mo.id}

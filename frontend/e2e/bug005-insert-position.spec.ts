@@ -32,6 +32,9 @@ test('BUG-005 (northfield): dragging an MO to a middle slot inserts there, not a
 	await openScheduler(page, 'northfield', 'kari');
 	await page.getByRole('button', { name: /Edit Mode/i }).click();
 	await page.locator('[data-testid="mo-block"]').first().waitFor({ state: 'attached' });
+	// Entering Edit Mode remounts blocks as @hello-pangea/dnd Draggables; give the library a
+	// moment to register them before driving a drag (a real user pauses here too).
+	await page.waitForTimeout(1200);
 
 	// Find a Kari machine with >=4 rendered, draggable (not past/locked) run blocks.
 	const machine = await page.evaluate((owned) => {
@@ -85,7 +88,11 @@ test('BUG-005 (northfield): dragging an MO to a middle slot inserts there, not a
 	// stay put and not jump to the end.
 	expect(newPos, 'dragged MO did not move toward the drop point').toBeLessThan(3);
 	// (3) The other MOs keep their relative order — only the dragged one moved (no mass reshuffle).
-	const othersBefore = order0.filter((m) => m !== dragged.mo);
-	const othersAfter = order1.filter((m) => m !== dragged.mo);
-	expect(othersAfter, 'non-dragged MOs were reordered — BUG-005 mass-shift').toEqual(othersBefore);
+	// Compare just the blocks present in BOTH snapshots (the rendered set can shift by an edge
+	// block due to time-windowing during the drag); their relative order must be unchanged.
+	const inBoth = (src: string[], other: string[]) =>
+		src.filter((m) => m !== dragged.mo && other.includes(m));
+	expect(inBoth(order1, order0), 'non-dragged MOs were reordered — BUG-005 mass-shift').toEqual(
+		inBoth(order0, order1),
+	);
 });
